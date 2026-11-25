@@ -1,0 +1,23 @@
+seed: 1234
+image_size: 256
+latent_channels: 64        # latent is [B,64,64,64] for a 256x256 input (4x downsample)
+paths:
+  datasets: datasets
+  outputs: outputs
+  checkpoints: checkpoints
+  real: datasets/real_standin   # STAND-IN. Set to datasets/real once real old photos are added
+data:
+  voc_count: 5000
+  voc_val: 500
+  div2k_test_count: 100
+train:
+  batch_size: 8
+  lr: 0.0002
+  betas: [0.5, 0.999]
+  epochs: 100
+  decay_epochs: 100
+  num_workers: 4
+loss:
+  alpha: 10     # VAE l1 reconstruction
+  lambda1: 60   # latent l1 in T
+  lambda2: 10   # feature matching in T
