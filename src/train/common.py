@@ -1,4 +1,5 @@
 """Training helpers shared by all training scripts."""
+import logging
 import time
 from pathlib import Path
 
@@ -8,6 +9,8 @@ import torch
 from torch.utils.data import DataLoader
 
 from src.utils import ROOT, to_image
+
+logger = logging.getLogger(__name__)
 
 
 def lsgan_d(real_logits, fake_logits):
@@ -33,6 +36,7 @@ def make_loader(ds, batch_size, shuffle=True, num_workers=0):
 def ckpt_path(name: str, cfg: dict) -> Path:
     p = ROOT / cfg["paths"]["checkpoints"]
     p.mkdir(parents=True, exist_ok=True)
+    logger.debug("Checkpoint path for %s: %s", name, p / name)
     return p / name
 
 
@@ -40,7 +44,10 @@ def save_grid(path, tensors, n=4):
     """Save the first n samples of each tensor [B,3,H,W] as columns of one image."""
     rows = [np.hstack([to_image(t[i]) for t in tensors]) for i in range(min(n, tensors[0].shape[0]))]
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(path), cv2.cvtColor(np.vstack(rows), cv2.COLOR_RGB2BGR))
+    if not cv2.imwrite(str(path), cv2.cvtColor(np.vstack(rows), cv2.COLOR_RGB2BGR)):
+        logger.warning("Could not write sample grid %s", path)
+    else:
+        logger.debug("Saved sample grid %s", path)
 
 
 class Timer:

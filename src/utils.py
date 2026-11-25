@@ -1,4 +1,5 @@
 """Shared helpers: seeding, config loading, tensor/image conversion."""
+import logging
 import random
 from pathlib import Path
 
@@ -7,9 +8,11 @@ import torch
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+logger = logging.getLogger(__name__)
 
 
 def seed_everything(seed: int) -> None:
+    logger.info("Seeding random, numpy and torch with seed=%s", seed)
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -20,8 +23,14 @@ def load_config(path="configs/base.yaml") -> dict:
     p = Path(path)
     if not p.is_absolute():
         p = ROOT / p
-    with open(p, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f)
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            cfg = yaml.safe_load(f)
+    except (OSError, yaml.YAMLError):
+        logger.exception("Could not read config file %s", p)
+        raise
+    logger.debug("Loaded config %s (%d top-level keys)", p, len(cfg or {}))
+    return cfg
 
 
 def to_tensor(img_uint8: np.ndarray) -> torch.Tensor:

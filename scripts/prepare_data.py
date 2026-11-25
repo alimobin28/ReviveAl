@@ -4,13 +4,17 @@
 - 100 DIV2K validation images (all of DIV2K_valid_HR)
 """
 import json
+import logging
 import random
 import sys
 import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from src.logging_config import log_startup, setup_logging
 from src.utils import ROOT, load_config
+
+logger = logging.getLogger("scripts.prepare_data")
 
 VOC_ZIP = ROOT / "Dataset" / "archive (1).zip"
 DIV_ZIP = ROOT / "Dataset" / "Dataset2.zip"
@@ -20,13 +24,18 @@ DIV_PREFIX = "DIV2K_valid_HR/DIV2K_valid_HR/"
 
 def extract(zf, names, dst: Path):
     dst.mkdir(parents=True, exist_ok=True)
+    new = 0
     for n in names:
         out = dst / Path(n).name
         if not out.exists():
             out.write_bytes(zf.read(n))
+            new += 1
+    logger.info("Extracted %d new files (%d already present) into %s", new, len(names) - new, dst)
 
 
 def main():
+    setup_logging("scripts_prepare_data")
+    log_startup(logger, "Data preparation")
     cfg = load_config()
     ds = ROOT / cfg["paths"]["datasets"]
     with zipfile.ZipFile(VOC_ZIP) as zf:
@@ -43,7 +52,7 @@ def main():
     with zipfile.ZipFile(DIV_ZIP) as zf:
         names = sorted(n for n in zf.namelist() if n.startswith(DIV_PREFIX) and n.endswith(".png"))
         extract(zf, names, ds / "div2k_valid")
-    print(f"voc train={len(split['train'])} val={len(split['val'])} div2k_valid={len(names)}")
+    logger.info("voc train=%d val=%d div2k_valid=%d", len(split["train"]), len(split["val"]), len(names))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Datasets following CONTRACT.md. Images are 3xHxW float in [-1,1], masks 1xHxW in {0,1}."""
 import json
+import logging
 from pathlib import Path
 
 import cv2
@@ -11,11 +12,13 @@ from src.degrade.degrade import degrade
 from src.utils import ROOT, load_config, to_tensor
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
+logger = logging.getLogger(__name__)
 
 
 def _read_rgb(path) -> np.ndarray:
     img = cv2.imread(str(path), cv2.IMREAD_COLOR)
     if img is None:
+        logger.error("Could not read image %s", path)
         raise FileNotFoundError(path)
     return cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
@@ -44,11 +47,17 @@ class PairedDataset(Dataset):
     def __init__(self, split: str, cfg: dict = None, modes=None, size: int = None):
         cfg = cfg or load_config()
         ds = ROOT / cfg["paths"]["datasets"]
-        self.files = [ds / "voc" / n for n in json.loads((ds / "splits" / "voc_split.json").read_text())[split]]
+        try:
+            names = json.loads((ds / "splits" / "voc_split.json").read_text())[split]
+        except (OSError, KeyError, ValueError):
+            logger.exception("Cannot load split %r from %s (run scripts/prepare_data.py)", split, ds / "splits")
+            raise
+        self.files = [ds / "voc" / n for n in names]
         self.train = split == "train"
         self.size = size or cfg["image_size"]
         self.seed = cfg["seed"]
         self.modes = modes
+        logger.info("PairedDataset split=%s images=%d crop=%d modes=%s", split, len(self.files), self.size, modes or "random mix")
 
     def __len__(self):
         return len(self.files)
@@ -70,9 +79,11 @@ class RealDataset(Dataset):
         d = ROOT / cfg["paths"].get("real", "datasets/real") / subdir
         self.files = sorted(p for p in d.glob("*") if p.suffix.lower() in IMG_EXT) if d.exists() else []
         if not self.files:
+            logger.error("No real photos found in %s", d)
             raise FileNotFoundError(f"no real photos in {d}: add them (see datasets/real/README.md)")
         self.train = train
         self.size = size or cfg["image_size"]
+        logger.info("RealDataset subdir=%s images=%d crop=%d train=%s", subdir, len(self.files), self.size, train)
 
     def __len__(self):
         return len(self.files)
@@ -93,7 +104,9 @@ class FixedTestSet(Dataset):
         self.root = ROOT / cfg["paths"]["datasets"] / name
         self.ids = sorted(p.stem for p in (self.root / "x").glob("*.png"))
         if not self.ids:
+            logger.error("Test set %s is empty or missing", self.root)
             raise FileNotFoundError(f"empty test set {self.root}: run scripts/make_test_set.py")
+        logger.info("FixedTestSet %s images=%d", name, len(self.ids))
 
     def __len__(self):
         return len(self.ids)

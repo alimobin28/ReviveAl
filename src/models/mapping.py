@@ -7,17 +7,22 @@ Fusion with the latent-size defect mask m (eq. 10):
 With mask=None only the local branch is used. fusion="sum" is ablation variant D
 (branches averaged, no mask guidance).
 """
+import logging
+
 import torch
 import torch.nn as nn
 
 from src.models.pnl import PartialNonLocal
 from src.models.vae import ResBlock
 
+logger = logging.getLogger(__name__)
+
 
 class MappingNetwork(nn.Module):
     def __init__(self, latent_ch=64, ch=128, n_res=3, use_global=False, fusion="mask"):
         super().__init__()
         assert fusion in ("mask", "sum")
+        logger.debug("Building MappingNetwork latent_ch=%d ch=%d n_res=%d use_global=%s fusion=%s", latent_ch, ch, n_res, use_global, fusion)
         self.use_global, self.fusion = use_global, fusion
         self.inp = nn.Sequential(nn.Conv2d(latent_ch, ch, 3, 1, 1), nn.ReLU(True))
         self.local = nn.Sequential(*[ResBlock(ch) for _ in range(n_res)])

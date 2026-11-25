@@ -7,6 +7,8 @@ Real annotation layout: <paths.real>/scratch_finetune/{images,masks}/<stem>.(jpg
 scratch_eval/. Masks are 0/255 PNG named <stem>.png.
 """
 import argparse
+import logging
+import math
 from pathlib import Path
 
 import cv2
@@ -16,10 +18,13 @@ from torch.utils.data import Dataset
 
 from src.data.datasets import PairedDataset, _crop, _read_rgb
 from src.eval.metrics import seg_metrics
+from src.logging_config import log_startup, setup_logging
 from src.models.unet_scratch import ScratchUNet
 from src.train.common import Timer, ckpt_path, linear_decay, make_loader
 from src.train.losses import focal_loss
 from src.utils import ROOT, load_config, seed_everything, to_tensor
+
+logger = logging.getLogger(__name__)
 
 
 class AnnotatedRealDataset(Dataset):
@@ -30,7 +35,9 @@ class AnnotatedRealDataset(Dataset):
         self.files = sorted(p for p in (d / "images").glob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png"}) \
             if (d / "images").exists() else []
         if not self.files:
+            logger.error("No annotated photos in %s/images", d)
             raise FileNotFoundError(f"no annotated photos in {d}/images (masks in {d}/masks)")
+        logger.info("AnnotatedRealDataset %s images=%d", subdir, len(self.files))
         self.mask_dir, self.train, self.size = d / "masks", train, size
 
     def __len__(self):
@@ -67,7 +74,9 @@ def main():
     ap.add_argument("--lr", type=float, default=None)
     ap.add_argument("--name", default="scratch_unet")
     args = ap.parse_args()
+    setup_logging(f"train_{args.name}")
     cfg = load_config()
+    log_startup(logger, "Scratch detector training", **vars(args))
     seed_everything(cfg["seed"])
     dev = "cuda"
     bs = args.batch_size or cfg["train"]["batch_size"]
@@ -90,16 +99,19 @@ def main():
             opt.step()
             it += 1
             if it % 50 == 0:
-                print(f"ep {ep} it {it} focal {loss.item():.5f} {timer.elapsed():.0f}s", flush=True)
+                if not math.isfinite(loss.item()):
+                    logger.error("Non-finite focal loss at iteration %d: training has diverged", it)
+                logger.info("ep %d it %d focal %.5f %.0fs", ep, it, loss.item(), timer.elapsed())
             if args.max_iters and it >= args.max_iters:
                 break
         sched.step()
         m = evaluate(net, val_ds, dev, n=100)
-        print(f"epoch {ep} val " + " ".join(f"{k}={v:.3f}" for k, v in m.items()), flush=True)
+        logger.info("epoch %d val %s", ep, " ".join(f"{k}={v:.3f}" for k, v in m.items()))
         torch.save({"net": net.state_dict(), "epoch": ep}, ckpt_path(f"{args.name}.pth", cfg))
+        logger.info("Checkpoint saved: %s (epoch %d)", ckpt_path(f"{args.name}.pth", cfg).name, ep)
         if args.max_iters and it >= args.max_iters:
             break
-    print("done", it, "iters", f"{timer.elapsed():.0f}s")
+    logger.info("done %d iters %.0fs", it, timer.elapsed())
 
 
 if __name__ == "__main__":

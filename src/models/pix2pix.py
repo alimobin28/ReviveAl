@@ -1,6 +1,10 @@
 """Pix2Pix baseline (ablation variant A): U-Net generator + conditional PatchGAN."""
+import logging
+
 import torch
 import torch.nn as nn
+
+logger = logging.getLogger(__name__)
 
 
 class _Down(nn.Module):
@@ -34,6 +38,7 @@ class UNetGenerator(nn.Module):
 
     def __init__(self, in_ch=3, out_ch=3, base=64, num_downs=8):
         super().__init__()
+        logger.debug("Building UNetGenerator base=%d num_downs=%d", base, num_downs)
         ch = [min(base * 2 ** i, 512) for i in range(num_downs)]
         self.downs = nn.ModuleList([_Down(in_ch, ch[0], norm=False)] +
                                    [_Down(ch[i - 1], ch[i], norm=(i != num_downs - 1)) for i in range(1, num_downs)])

@@ -8,16 +8,21 @@ VAE1 loss (eq. 2-4): per domain KL + alpha*l1 + image LSGAN, plus the latent adv
 term between Z_R and Z_X.
 """
 import argparse
+import logging
+import math
 
 import torch
 
 from src.data.datasets import PairedDataset, RealDataset
 from src.eval.metrics import gaussian_w2, latent_features
 from src.models.pix2pix import PatchDiscriminator, init_weights
+from src.logging_config import log_startup, setup_logging
 from src.models.vae import VAE, LatentDiscriminator
 from src.train.common import Timer, ckpt_path, linear_decay, lsgan_d, lsgan_g, make_loader, save_grid
 from src.train.losses import latent_d_loss, latent_enc_loss, vae_loss
 from src.utils import ROOT, load_config, seed_everything
+
+logger = logging.getLogger(__name__)
 
 
 def cycle(loader):
@@ -46,10 +51,12 @@ def main():
     ap.add_argument("--kl-weight", type=float, default=0.01)
     ap.add_argument("--name", default=None)
     args = ap.parse_args()
+    name = args.name or args.which + ("_nolat" if args.no_latent_disc else "")
+    setup_logging(f"train_{name}")
     cfg = load_config()
+    log_startup(logger, f"{args.which} training", **vars(args))
     seed_everything(cfg["seed"])
     dev = "cuda"
-    name = args.name or args.which + ("_nolat" if args.no_latent_disc else "")
     bs = args.batch_size or cfg["train"]["batch_size"]
     alpha, nw = cfg["loss"]["alpha"], cfg["train"]["num_workers"]
     lr, betas = cfg["train"]["lr"], tuple(cfg["train"]["betas"])
@@ -69,6 +76,8 @@ def main():
     oD = torch.optim.Adam(D.parameters(), lr, betas=betas)
     oL = torch.optim.Adam(DL.parameters(), lr, betas=betas) if use_lat else None
     scheds = [linear_decay(o, args.epochs, args.decay_epochs) for o in (oV, oD, oL) if o is not None]
+    logger.info("VAE params=%.1fM latent_discriminator=%s batch_size=%d", sum(p.numel() for p in vae.parameters()) / 1e6,
+                "on" if use_lat else "off", bs)
 
     timer, it = Timer(), 0
     for ep in range(args.epochs):
@@ -105,9 +114,10 @@ def main():
             oV.step()
             it += 1
             if it % 50 == 0:
-                print(f"ep {ep} it {it} loss {tot.item():.3f} kl {parts['kl']:.3f} l1 {parts['l1']:.4f} "
-                      f"D {ld.item():.3f}" + (f" DL {ll.item():.3f}" if use_lat else "") + f" {timer.elapsed():.0f}s",
-                      flush=True)
+                if not math.isfinite(tot.item()):
+                    logger.error("Non-finite loss at iteration %d: training has diverged", it)
+                logger.info("ep %d it %d loss %.3f kl %.3f l1 %.4f D %.3f%s %.0fs", ep, it, tot.item(), parts["kl"],
+                            parts["l1"], ld.item(), f" DL {ll.item():.3f}" if use_lat else "", timer.elapsed())
             if args.max_iters and it >= args.max_iters:
                 break
         for s in scheds:
@@ -124,11 +134,12 @@ def main():
         msg = f"epoch {ep} done"
         if vae1:
             msg += f" W(Z_R,Z_X)={latent_gap(vae, real_val, val_paired, dev):.4f}"
-        print(msg, flush=True)
+        logger.info(msg)
         torch.save({"vae": vae.state_dict(), "epoch": ep}, ckpt_path(f"{name}.pth", cfg))
+        logger.info("Checkpoint saved: %s (epoch %d)", ckpt_path(f"{name}.pth", cfg).name, ep)
         if args.max_iters and it >= args.max_iters:
             break
-    print("done", it, "iters", f"{timer.elapsed():.0f}s")
+    logger.info("done %d iters %.0fs", it, timer.elapsed())
 
 
 if __name__ == "__main__":

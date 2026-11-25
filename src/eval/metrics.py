@@ -1,4 +1,5 @@
 """Metrics (step 9 extends this). Image arrays are HxWx3 uint8 RGB unless noted."""
+import logging
 from pathlib import Path
 
 import cv2
@@ -6,6 +7,8 @@ import numpy as np
 import torch
 from scipy import linalg
 from skimage.metrics import peak_signal_noise_ratio, structural_similarity
+
+logger = logging.getLogger(__name__)
 
 
 def psnr(pred: np.ndarray, gt: np.ndarray) -> float:
@@ -25,9 +28,14 @@ def psnr_ssim_dirs(pred_dir, gt_dir) -> dict:
     ps, ss = [], []
     for p in sorted(Path(pred_dir).glob("*.png")):
         g = Path(gt_dir) / p.name
+        if not g.exists():
+            logger.warning("No reference image for %s in %s", p.name, gt_dir)
         a, b = read_rgb(p), read_rgb(g)
         ps.append(psnr(a, b))
         ss.append(ssim(a, b))
+    if not ps:
+        logger.warning("No images compared between %s and %s", pred_dir, gt_dir)
+    logger.debug("psnr_ssim_dirs: %d images", len(ps))
     return {"psnr": float(np.mean(ps)), "ssim": float(np.mean(ss)), "n": len(ps)}
 
 
@@ -43,6 +51,7 @@ def gaussian_w2(a: np.ndarray, b: np.ndarray) -> float:
     c1, c2 = np.cov(a, rowvar=False), np.cov(b, rowvar=False)
     covmean = linalg.sqrtm(c1 @ c2)
     if np.iscomplexobj(covmean):
+        logger.debug("gaussian_w2: discarding the imaginary part of the matrix square root")
         covmean = covmean.real
     w2sq = ((m1 - m2) ** 2).sum() + np.trace(c1) + np.trace(c2) - 2 * np.trace(covmean)
     return float(np.sqrt(max(w2sq, 0.0)))

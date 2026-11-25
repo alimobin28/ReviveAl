@@ -4,6 +4,7 @@ evaluate(pred_dir, gt_dir) -> {psnr, ssim, lpips, fid, n}   synthetic test (need
 brisque_dir(pred_dir)      -> mean BRISQUE (lower is better)  real photos, no reference
 No PSNR/SSIM on real photos: there is no ground truth.
 """
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -11,12 +12,15 @@ import torch
 
 from src.eval.metrics import psnr, read_rgb, ssim
 
+logger = logging.getLogger(__name__)
+
 _LPIPS = None
 
 
 def _lpips_model(dev):
     global _LPIPS
     if _LPIPS is None:
+        logger.info("Loading LPIPS (alex) on %s", dev)
         import lpips
         _LPIPS = lpips.LPIPS(net="alex", verbose=False).to(dev).eval()
     return _LPIPS
@@ -42,6 +46,7 @@ def _frechet(m1, s1, m2, s2, eps=1e-6):
     covmean = linalg.sqrtm(s1.dot(s2))
     if not np.isfinite(covmean).all():
         off = np.eye(s1.shape[0]) * eps
+        logger.warning("FID covariance product not finite; adding %.0e to the diagonal", eps)
         covmean = linalg.sqrtm((s1 + off).dot(s2 + off))
     if np.iscomplexobj(covmean):
         covmean = covmean.real
@@ -50,6 +55,7 @@ def _frechet(m1, s1, m2, s2, eps=1e-6):
 
 def fid_dirs(pred_dir, gt_dir, dev="cuda") -> float:
     """FID with the standard pytorch-fid Inception weights. Few images (100) make this noisy."""
+    logger.info("Computing FID between %s and %s", Path(pred_dir).name, Path(gt_dir).name)
     from pytorch_fid.fid_score import compute_statistics_of_path
     from pytorch_fid.inception import InceptionV3
     model = InceptionV3([InceptionV3.BLOCK_INDEX_BY_DIM[2048]]).to(dev).eval()
@@ -60,6 +66,7 @@ def fid_dirs(pred_dir, gt_dir, dev="cuda") -> float:
 
 @torch.no_grad()
 def brisque_dir(pred_dir) -> float:
+    logger.info("Computing BRISQUE for %s", pred_dir)
     import piq
     vals = []
     for p in sorted(Path(pred_dir).glob("*.png")):
@@ -71,6 +78,9 @@ def brisque_dir(pred_dir) -> float:
 def evaluate(pred_dir, gt_dir, dev="cuda") -> dict:
     ps, ss = [], []
     files = sorted(Path(pred_dir).glob("*.png"))
+    if not files:
+        logger.warning("No PNG predictions found in %s", pred_dir)
+    logger.info("Evaluating %d images from %s against %s", len(files), pred_dir, gt_dir)
     for p in files:
         a, b = read_rgb(p), read_rgb(Path(gt_dir) / p.name)
         ps.append(psnr(a, b))

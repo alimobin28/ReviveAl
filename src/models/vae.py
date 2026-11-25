@@ -3,8 +3,12 @@
 VAE1 (shared by real r and synthetic x) and VAE2 (clean y) use the same architecture,
 only the training data differs.
 """
+import logging
+
 import torch
 import torch.nn as nn
+
+logger = logging.getLogger(__name__)
 
 
 class ResBlock(nn.Module):
@@ -51,6 +55,7 @@ class VAEGenerator(nn.Module):
 class VAE(nn.Module):
     def __init__(self, latent_ch=64, base=64, n_res=4):
         super().__init__()
+        logger.debug("Building VAE latent_ch=%d base=%d n_res=%d", latent_ch, base, n_res)
         self.enc = VAEEncoder(latent_ch, base, n_res)
         self.gen = VAEGenerator(latent_ch, base, n_res)
 

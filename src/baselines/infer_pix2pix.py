@@ -4,6 +4,7 @@ input must be 256x256, larger images are processed in 256x256 tiles).
 python -m src.baselines.infer_pix2pix --in-dir datasets/div2k_test/x --out-dir outputs/pix2pix/synthetic
 """
 import argparse
+import logging
 from pathlib import Path
 
 import cv2
@@ -11,16 +12,19 @@ import numpy as np
 import torch
 
 from src.models.pix2pix import UNetGenerator
+from src.logging_config import log_startup, setup_logging
 from src.train.common import ckpt_path
 from src.utils import load_config, to_image, to_tensor
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
+logger = logging.getLogger(__name__)
 
 
 @torch.no_grad()
 def restore(img, G, dev="cuda", tile=256):
     """Tile with reflect padding so any size works (the 8-level U-Net needs multiples of 256)."""
     h, w = img.shape[:2]
+    logger.debug("pix2pix restore: image %dx%d tile=%d", w, h, tile)
     ph, pw = (-h) % tile, (-w) % tile
     p = np.pad(img, ((0, ph), (0, pw), (0, 0)), mode="reflect")
     out = np.zeros_like(p)
@@ -36,9 +40,15 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--name", default="pix2pix")
     args = ap.parse_args()
+    setup_logging("infer_pix2pix")
+    log_startup(logger, "Pix2Pix inference", **vars(args))
     cfg = load_config()
     G = UNetGenerator().cuda().eval()
-    G.load_state_dict(torch.load(ckpt_path(f"{args.name}.pth", cfg), map_location="cuda")["G"])
+    try:
+        G.load_state_dict(torch.load(ckpt_path(f"{args.name}.pth", cfg), map_location="cuda")["G"])
+    except (OSError, KeyError, RuntimeError):
+        logger.exception("Could not load Pix2Pix checkpoint %s", args.name)
+        raise
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     n = 0
@@ -47,7 +57,7 @@ def main():
             img = cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB)
             cv2.imwrite(str(out / f"{p.stem}.png"), cv2.cvtColor(restore(img, G), cv2.COLOR_RGB2BGR))
             n += 1
-    print(f"pix2pix: {n} images -> {out}")
+    logger.info("pix2pix: %d images -> %s", n, out)
 
 
 if __name__ == "__main__":

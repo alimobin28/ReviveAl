@@ -4,6 +4,7 @@ Each image: resize short side to 256, center crop 256x256 (matches training size
 Two sets: div2k_test (random defect mix) and div2k_test_full (all four defects).
 Re-running reproduces identical files.
 """
+import logging
 import sys
 from pathlib import Path
 
@@ -12,10 +13,15 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.degrade.degrade import ALL_MODES, degrade
+from src.logging_config import log_startup, setup_logging
 from src.utils import ROOT, load_config
+
+logger = logging.getLogger("scripts.make_test_set")
 
 
 def main():
+    setup_logging("scripts_make_test_set")
+    log_startup(logger, "Test set creation")
     cfg = load_config()
     ds, size, seed = ROOT / cfg["paths"]["datasets"], cfg["image_size"], cfg["seed"]
     files = sorted((ds / "div2k_valid").glob("*.png"))[: cfg["data"]["div2k_test_count"]]
@@ -33,7 +39,7 @@ def main():
             cv2.imwrite(str(ds / name / "y" / f"{f.stem}.png"), cv2.cvtColor(y, cv2.COLOR_RGB2BGR))
             cv2.imwrite(str(ds / name / "x" / f"{f.stem}.png"), cv2.cvtColor(x, cv2.COLOR_RGB2BGR))
             cv2.imwrite(str(ds / name / "mask" / f"{f.stem}.png"), m * 255)
-        print(name, len(files))
+        logger.info("Wrote %s: %d images (x, y, mask)", name, len(files))
 
 
 if __name__ == "__main__":

@@ -7,15 +7,20 @@ Affinity between positions i and j is modulated by the mask so defect positions
 theta, phi, mu are 1x1 convs. This is a softmax over the non-defect positions only.
 A sample whose positions are all defective has no valid context and gets O = 0.
 """
+import logging
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+logger = logging.getLogger(__name__)
 
 
 class PartialNonLocal(nn.Module):
     def __init__(self, channels, embed=None):
         super().__init__()
         embed = embed or channels // 2
+        logger.debug("Building PartialNonLocal channels=%d embed=%d", channels, embed)
         self.theta = nn.Conv2d(channels, embed, 1)
         self.phi = nn.Conv2d(channels, embed, 1)
         self.mu = nn.Conv2d(channels, channels, 1)

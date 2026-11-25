@@ -3,16 +3,20 @@
 python -m src.train.train_pix2pix --epochs 20 --decay-epochs 10
 """
 import argparse
+import logging
+import math
 
 import torch
 import torch.nn.functional as F
 
 from src.data.datasets import PairedDataset
 from src.models.pix2pix import PatchDiscriminator, UNetGenerator, init_weights
+from src.logging_config import log_startup, setup_logging
 from src.train.common import Timer, ckpt_path, linear_decay, lsgan_d, lsgan_g, make_loader, save_grid
 from src.utils import ROOT, load_config, seed_everything
 
 L1_WEIGHT = 100.0
+logger = logging.getLogger(__name__)
 
 
 def main():
@@ -23,7 +27,9 @@ def main():
     ap.add_argument("--max-iters", type=int, default=None, help="stop after this many iterations (smoke tests)")
     ap.add_argument("--name", default="pix2pix")
     args = ap.parse_args()
+    setup_logging(f"train_{args.name}")
     cfg = load_config()
+    log_startup(logger, "Pix2Pix training", **vars(args))
     seed_everything(cfg["seed"])
     dev = "cuda"
     bs = args.batch_size or cfg["train"]["batch_size"]
@@ -31,6 +37,8 @@ def main():
     val = PairedDataset("val", cfg)
     G = init_weights(UNetGenerator()).to(dev)
     D = init_weights(PatchDiscriminator()).to(dev)
+    logger.info("Generator params=%.1fM, discriminator params=%.1fM, batch_size=%d",
+                sum(p.numel() for p in G.parameters()) / 1e6, sum(p.numel() for p in D.parameters()) / 1e6, bs)
     lr, betas = cfg["train"]["lr"], tuple(cfg["train"]["betas"])
     oG = torch.optim.Adam(G.parameters(), lr, betas=betas)
     oD = torch.optim.Adam(D.parameters(), lr, betas=betas)
@@ -53,8 +61,10 @@ def main():
             oG.step()
             it += 1
             if it % 50 == 0:
-                print(f"ep {ep} it {it} D {ld.item():.3f} G_adv {adv.item():.3f} L1 {l1.item():.4f} "
-                      f"{timer.elapsed():.0f}s", flush=True)
+                if not math.isfinite(l1.item()):
+                    logger.error("Non-finite L1 loss at iteration %d: training has diverged", it)
+                logger.info("ep %d it %d D %.3f G_adv %.3f L1 %.4f %.0fs", ep, it, ld.item(), adv.item(), l1.item(),
+                            timer.elapsed())
             if args.max_iters and it >= args.max_iters:
                 break
         sG.step()
@@ -65,9 +75,10 @@ def main():
             save_grid(ROOT / "outputs" / args.name / "samples" / f"ep{ep:03d}.png",
                       [vb["x"], G(vb["x"].to(dev)).cpu(), vb["y"]])
         torch.save({"G": G.state_dict(), "epoch": ep}, ckpt_path(f"{args.name}.pth", cfg))
+        logger.info("Epoch %d finished, checkpoint saved: %s", ep, ckpt_path(f"{args.name}.pth", cfg).name)
         if args.max_iters and it >= args.max_iters:
             break
-    print("done", it, "iters", f"{timer.elapsed():.0f}s")
+    logger.info("done %d iters %.0fs", it, timer.elapsed())
 
 
 if __name__ == "__main__":

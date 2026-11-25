@@ -53,21 +53,22 @@ Inference: `r_R→Y = G_Y ∘ T ∘ E_R(r)`
 | Seeds | one fixed global seed in the config, used for splits and test corruption |
 | Checkpoints / data | never committed to git |
 
-## Planned directory layout
+## Directory layout (as implemented)
+
+The planned top-level folders `data/ degrade/ models/ train/ baselines/ eval/` live inside one package, `src/`.
 
 ```
 ReviveAl/
   GEN_AI_Implementation/   # this plan
-  configs/                 # yaml, one per experiment
-  data/                    # datasets and loaders
-  degrade/                 # degradation pipeline
-  models/                  # vae.py, mapping.py, pix2pix.py, unet_scratch.py, pnl.py
-  train/                   # training scripts
-  baselines/               # DIP, BM3D + EdgeConnect wrappers
-  eval/                    # metrics, user-study tools
-  datasets/                # raw data (git-ignored)
-  outputs/                 # results (git-ignored)
+  configs/                 # base.yaml
+  src/                     # data, degrade, models, train, eval, baselines, infer.py, detect.py
+  scripts/                 # data prep, test set, evaluation, report figures
+  tests/                   # pytest suite
+  docs/                    # REPORT.md
+  Dataset/ datasets/ outputs/ checkpoints/   # raw zips, extracted data, results, weights (git-ignored)
 ```
+
+Differences from this plan are listed in [docs/REPORT.md](../docs/REPORT.md) and [todo.md](../todo.md).
 
 ## Loss weights (from the paper)
 

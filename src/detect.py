@@ -3,6 +3,7 @@
 python -m src.detect --in-dir datasets/real_standin/test --out-dir outputs/masks/real --name scratch_unet
 """
 import argparse
+import logging
 from pathlib import Path
 
 import cv2
@@ -11,9 +12,11 @@ import torch
 
 from src.models.unet_scratch import ScratchUNet
 from src.train.common import ckpt_path
+from src.logging_config import log_startup, setup_logging
 from src.utils import load_config, to_tensor
 
 IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
+logger = logging.getLogger(__name__)
 
 
 @torch.no_grad()
@@ -22,7 +25,9 @@ def detect(img_rgb, net, dev="cuda", thr=0.3):
     ph, pw = (-h) % 16, (-w) % 16
     p = np.pad(img_rgb, ((0, ph), (0, pw), (0, 0)), mode="reflect")
     prob = torch.sigmoid(net(to_tensor(p)[None].to(dev)))[0, 0].cpu().numpy()[:h, :w]
-    return (prob > thr).astype(np.uint8)
+    mask = (prob > thr).astype(np.uint8)
+    logger.debug("detect: image %dx%d threshold=%.2f defect_pixels=%.2f%%", w, h, thr, 100.0 * mask.mean())
+    return mask
 
 
 def main():
@@ -31,9 +36,15 @@ def main():
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--name", default="scratch_unet")
     args = ap.parse_args()
+    setup_logging("detect")
+    log_startup(logger, "Scratch detection", **vars(args))
     cfg = load_config()
     net = ScratchUNet().cuda().eval()
-    net.load_state_dict(torch.load(ckpt_path(f"{args.name}.pth", cfg), map_location="cuda")["net"])
+    try:
+        net.load_state_dict(torch.load(ckpt_path(f"{args.name}.pth", cfg), map_location="cuda")["net"])
+    except (OSError, KeyError, RuntimeError):
+        logger.exception("Could not load detector checkpoint %s", args.name)
+        raise
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     n = 0
@@ -42,7 +53,7 @@ def main():
             m = detect(cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB), net)
             cv2.imwrite(str(out / f"{p.stem}.png"), m * 255)
             n += 1
-    print(f"detect: {n} masks -> {out}")
+    logger.info("detect: %d masks -> %s", n, out)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,8 @@ python -m src.train.train_mapping --use-global --fusion sum --name map_nofuse   
 The training mask is the ground-truth defect mask from the degradation pipeline.
 """
 import argparse
+import logging
+import math
 
 import torch
 import torch.nn as nn
@@ -16,11 +18,14 @@ import torch.nn.functional as F
 import torchvision
 
 from src.data.datasets import PairedDataset
+from src.logging_config import log_startup, setup_logging
 from src.models.mapping import MappingNetwork
 from src.models.pix2pix import PatchDiscriminator, init_weights
 from src.models.vae import VAE
 from src.train.common import Timer, ckpt_path, linear_decay, lsgan_d, lsgan_g, make_loader, save_grid
 from src.utils import ROOT, load_config, seed_everything
+
+logger = logging.getLogger(__name__)
 
 
 class VGGFeatures(nn.Module):
@@ -80,7 +85,9 @@ def main():
     ap.add_argument("--vae2", default="vae2")
     ap.add_argument("--name", default="map_local")
     args = ap.parse_args()
+    setup_logging(f"train_{args.name}")
     cfg = load_config()
+    log_startup(logger, "Mapping network training", **vars(args))
     seed_everything(cfg["seed"])
     dev = "cuda"
     bs = args.batch_size or cfg["train"]["batch_size"]
@@ -96,6 +103,8 @@ def main():
     oT = torch.optim.Adam(T.parameters(), lr, betas=betas)
     oD = torch.optim.Adam(D.parameters(), lr, betas=betas)
     scheds = [linear_decay(o, args.epochs, args.decay_epochs) for o in (oT, oD)]
+    logger.info("Mapping params=%.2fM global_branch=%s fusion=%s frozen VAEs: %s / %s",
+                sum(p.numel() for p in T.parameters()) / 1e6, args.use_global, args.fusion, args.vae1, args.vae2)
 
     timer, it = Timer(), 0
     for ep in range(args.epochs):
@@ -126,8 +135,10 @@ def main():
             oT.step()
             it += 1
             if it % 50 == 0:
-                print(f"ep {ep} it {it} total {tot.item():.3f} lat_l1 {l_lat.item():.4f} gan {l_gan.item():.3f} "
-                      f"fm {l_fm.item():.3f} D {ld.item():.3f} {timer.elapsed():.0f}s", flush=True)
+                if not math.isfinite(tot.item()):
+                    logger.error("Non-finite loss at iteration %d: training has diverged", it)
+                logger.info("ep %d it %d total %.3f lat_l1 %.4f gan %.3f fm %.3f D %.3f %.0fs", ep, it, tot.item(),
+                            l_lat.item(), l_gan.item(), l_fm.item(), ld.item(), timer.elapsed())
             if args.max_iters and it >= args.max_iters:
                 break
         for s in scheds:
@@ -140,10 +151,10 @@ def main():
             save_grid(ROOT / "outputs" / args.name / "samples" / f"ep{ep:03d}.png", [vb["x"], out, vy])
         torch.save({"T": T.state_dict(), "epoch": ep, "use_global": args.use_global, "fusion": args.fusion},
                    ckpt_path(f"{args.name}.pth", cfg))
-        print(f"epoch {ep} done", flush=True)
+        logger.info("epoch %d done, checkpoint saved: %s", ep, ckpt_path(f"{args.name}.pth", cfg).name)
         if args.max_iters and it >= args.max_iters:
             break
-    print("done", it, "iters", f"{timer.elapsed():.0f}s")
+    logger.info("done %d iters %.0fs", it, timer.elapsed())
 
 
 if __name__ == "__main__":

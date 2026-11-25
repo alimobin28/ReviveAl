@@ -9,11 +9,13 @@ degrade(y, rng) -> (x, mask): y, x are HxWx3 uint8 RGB, mask is HxW uint8 in {0,
 (1 = scratch or hole pixel). All randomness comes from the given numpy Generator,
 so the same seed gives the same output.
 """
+import logging
 from typing import Iterable, Optional, Tuple
 
 import cv2
 import numpy as np
 
+logger = logging.getLogger(__name__)
 ALL_MODES = ("scratch", "hole", "grain", "blur")
 # probability that each defect type is applied when modes is None
 DEFAULT_PROB = {"scratch": 0.9, "hole": 0.5, "grain": 0.9, "blur": 0.7}
@@ -129,4 +131,6 @@ def degrade(y: np.ndarray, rng: np.random.Generator,
         x = np.clip(x.astype(np.float32) + noise, 0, 255).round().astype(np.uint8)
     if "blur" in modes:
         x = cv2.GaussianBlur(x, (0, 0), rng.uniform(0.5, 2.5))
+    if logger.isEnabledFor(logging.DEBUG):  # hot path: only pay for the statistic when DEBUG is on
+        logger.debug("degrade %dx%d modes=%s defect_pixels=%.2f%%", w, h, sorted(modes), 100.0 * mask.mean())
     return x, mask

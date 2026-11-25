@@ -8,6 +8,7 @@ so the sequential baseline is BM3D denoising followed by OpenCV Telea inpainting
 DIP is blind (no mask) with a fixed iteration budget, the same for every image.
 """
 import argparse
+import logging
 from pathlib import Path
 
 import bm3d
@@ -16,7 +17,10 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from src.logging_config import log_startup, setup_logging
+
 IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
+logger = logging.getLogger(__name__)
 
 
 # ---------- Deep Image Prior ----------
@@ -49,6 +53,7 @@ class DIPNet(nn.Module):
 
 
 def dip_restore(img_rgb: np.ndarray, iters=400, lr=0.01, dev="cuda", seed=0) -> np.ndarray:
+    logger.debug("DIP: image %dx%d iters=%d lr=%s", img_rgb.shape[1], img_rgb.shape[0], iters, lr)
     torch.manual_seed(seed)
     h, w = img_rgb.shape[:2]
     target = torch.from_numpy(img_rgb).permute(2, 0, 1).float().div(255)[None].to(dev)
@@ -67,6 +72,7 @@ def dip_restore(img_rgb: np.ndarray, iters=400, lr=0.01, dev="cuda", seed=0) -> 
 
 # ---------- Sequential: BM3D then inpainting ----------
 def sequential_restore(img_rgb: np.ndarray, mask: np.ndarray = None, sigma=0.08) -> np.ndarray:
+    logger.debug("Sequential: BM3D sigma=%s, inpaint=%s", sigma, mask is not None and bool(mask.any()))
     den = bm3d.bm3d(img_rgb.astype(np.float32) / 255.0, sigma_psd=sigma)
     den = (np.clip(den, 0, 1) * 255).round().astype(np.uint8)
     if mask is not None and mask.any():
@@ -84,11 +90,18 @@ def main():
     ap.add_argument("--iters", type=int, default=400)
     ap.add_argument("--limit", type=int, default=None)
     args = ap.parse_args()
+    setup_logging(f"baseline_{args.method}")
+    log_startup(logger, f"Baseline {args.method}", **vars(args))
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     files = [p for p in sorted(Path(args.in_dir).iterdir()) if p.suffix.lower() in IMG_EXT][: args.limit]
+    logger.info("Restoring %d images with %s", len(files), args.method)
     for p in files:
-        img = cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB)
+        try:
+            img = cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB)
+        except cv2.error:
+            logger.exception("Could not read image %s", p)
+            raise
         if args.method == "dip":
             res = dip_restore(img, args.iters)
         else:
@@ -97,7 +110,7 @@ def main():
                 mask = cv2.imread(str(Path(args.masks) / f"{p.stem}.png"), cv2.IMREAD_GRAYSCALE) > 127
             res = sequential_restore(img, mask)
         cv2.imwrite(str(out / f"{p.stem}.png"), cv2.cvtColor(res, cv2.COLOR_RGB2BGR))
-    print(f"{args.method}: {len(files)} images -> {out}")
+    logger.info("%s: %d images -> %s", args.method, len(files), out)
 
 
 if __name__ == "__main__":

@@ -38,12 +38,12 @@ No git commands are run (user instruction); all work is uncommitted/untracked on
 
 ## Step 7: Mapping network T (Gate G3)
 - [x] T local branch, loss (latent l1, LSGAN, feature matching), train_mapping.py smoke-tested
-- [~] Training B/C/D one after another via `scripts/run_mapping_seq.sh` (5 epochs, 2 decay each, same budget). Epochs reduced from 8 because the global runs were too slow; running all three in parallel filled the GPU memory and slowed everything, so they now run sequentially.
+- [x] Trained B/C/D one after another via `scripts/run_mapping_seq.sh` (5 epochs, 2 decay each, same budget). Epochs reduced from 8 because the global runs were too slow; running all three in parallel filled the GPU memory and slowed everything, so they now run sequentially.
   - [x] `map_local` (B): done, 5 epochs, 2157s
   - [x] `map_full` (C): done, 5 epochs, 1034s. Test PSNR/SSIM: 20.19 / 0.640 with ground-truth masks, 19.94 / 0.628 with detector masks (B was 19.47 / 0.619): the global branch helps, +0.5 to +0.7 dB
-  - [~] `map_nofuse` (D): running (~17 min)
-- [~] `infer.py` end to end: B done on test set (100) and stand-in real (50). **B result: PSNR 19.47, SSIM 0.619, below the degraded input (21.33 / 0.677) and below Pix2Pix (24.11 / 0.769).** Scratches remain (expected, local branch only) and colours drift.
-- [!] Diagnosis: the VAE2 round trip on CLEAN test images already gives only PSNR 22.37 / SSIM 0.789, so the latent pipeline is capped at 22.4 dB, below Pix2Pix. Unmapped VAE1 latent through VAE2 gives 11.9 dB; T adds +7.6 dB. Cause: VAE2 under-trained (10 epochs) and/or KL weight 0.01 too strong. Candidate fix: continue VAE2 with smaller KL weight / more epochs, then retrain T for B, C, D (~3 h). **Awaiting user decision.**
+  - [x] `map_nofuse` (D): done, 5 epochs, 1049s. Test PSNR/SSIM 19.70 / 0.629 (detector masks), 19.68 / 0.629 (ground-truth masks)
+- [x] `infer.py` end to end: B, C, D done on test set (100) and stand-in real (50). **B result: PSNR 19.47, SSIM 0.619, below the degraded input (21.33 / 0.677) and below Pix2Pix (24.11 / 0.769).** Scratches remain (expected, local branch only) and colours drift.
+- [!] Diagnosis: the VAE2 round trip on CLEAN test images already gives only PSNR 22.37 / SSIM 0.789, so the latent pipeline is capped at 22.4 dB, below Pix2Pix. Unmapped VAE1 latent through VAE2 gives 11.9 dB; T adds +7.6 dB. Cause: VAE2 under-trained (10 epochs) and/or KL weight 0.01 too strong. Candidate fix: continue VAE2 with smaller KL weight / more epochs, then retrain T for B, C, D (~3 h). **Not run: user has not chosen to continue VAE2.** Listed in docs/REPORT.md as the next experiment.
 
 ## Step 8: Scratch detector and partial nonlocal block (stretch, Gate G4)
 - [x] U-Net detector, focal loss, train_scratch.py (synthetic stage + fine-tune stage code; tests pass)
@@ -51,12 +51,12 @@ No git commands are run (user instruction); all work is uncommitted/untracked on
 - [ ] Fine-tune on 40 annotated real photos and evaluate on 20: **blocked**, no real photos or masks
 - [x] Partial nonlocal block + tests (matches eq. 7-9 by explicit-loop test)
 - [x] Local+global fusion code + tests (mapping.py)
-- [ ] Variants C and D trained (see step 7) and evaluated
+- [x] Variants C and D trained and evaluated (global branch +0.5 to +0.7 dB over B; mask-fusion gain only clear with ground-truth masks)
 
 ## Step 9: Baselines and metrics
 - [x] Metrics code: PSNR, SSIM, LPIPS, FID (own Frechet, pytorch-fid broke on current scipy), BRISQUE, Wasserstein, scratch P/R/F1/IoU
 - [x] Baselines run: DIP (400 iters, blind), sequential BM3D + Telea inpainting (**not EdgeConnect**: no weights, no budget to train)
-- [~] Results table `outputs/results.csv`: input, pix2pix, dip, sequential done; ours B/C/D pending
+- [x] Results table `outputs/results.csv` complete (all methods, LPIPS, FID, BRISQUE). Regenerate with `python scripts/run_eval.py`; figures and markdown table with `python scripts/make_report_assets.py` -> `outputs/report/`
   | method | PSNR | SSIM | LPIPS | FID |
   |---|---|---|---|---|
   | input | 21.33 | 0.677 | 0.402 | 147.8 |
@@ -65,9 +65,27 @@ No git commands are run (user instruction); all work is uncommitted/untracked on
   | dip | 20.04 | 0.589 | 0.522 | 205.2 |
 
 ## Step 10: User study, ablations, report
-- [x] User-study tooling: `src/eval/user_study.py` (build blind shuffled material + key.json + responses template, tabulate top-k and mean rank), 2 tests pass. Not run with real participants.
-- [ ] Ablation table (A Pix2Pix, B, C, D)
-- [ ] Report, README update (install, usage, structure)
+- [x] User-study tooling: `src/eval/user_study.py` (build blind shuffled material + key.json + responses template, tabulate top-k and mean rank), 2 tests pass. 
+- [ ] User study with 15 participants on 20 real photos: **not run** (needs people and real photos).
+- [x] Ablation table (A, B, C, D) in docs/REPORT.md section 4.2 and README Results
+- [x] Report: `docs/REPORT.md`. README updated (status, install, usage, structure, results). GEN_AI_Implementation layout section updated to `src/`.
+
+## Step 11: Streamlit frontend
+- [x] `Streamlit_Frontend.py` (root): Old Photo Restoration tab (upload of almost any image format (recognised by content: JPG, JFIF, PNG, WEBP, AVIF, BMP, TIFF, GIF, JPEG 2000, TGA, PPM ...; HEIC only with optional pillow-heif) with validation, presets, engine/damage/colour/output settings, progress bar, before/after slider + side by side + damage mask, PNG/JPEG download, limitations section)
+- [x] `src/restoration_service.py`: restoration logic, no Streamlit code (engines: latent C/B/D, Pix2Pix, OpenCV classical, enhancement only)
+- [x] `tests/test_restoration_service.py` (47 tests: validation of 15 formats and 9 colour modes, 16-bit, animated GIF, EXIF rotation, image ops, pipeline, all AI engines on a 203x301 image). Full suite: 85 pass
+- [x] Verified: Streamlit AppTest drove the app through all presets and engines with no errors; `streamlit run` served HTTP 200 and a healthy `/_stcore/health`
+- [ ] Not verified: visual layout in a real browser (no browser was available), the before/after slider's JavaScript in a browser, uploads from a real browser file dialog, behaviour on real old photos
+- Known limits: AI engines work up to 512 px; no face-specific restoration; OpenCV detector is a heuristic; no model checkpoints are shipped (greyed out if missing)
+
+## Step 12: Centralised logging
+- [x] `src/logging_config.py`: one `setup_logging(component)` for the whole project (rotating files `logs/<component>.log` and `.errors.log`, console, levels from `configs/base.yaml` or `PHOTOREVIVE_LOG_*` env vars, redaction of secrets / e-mails / home path, uncaught-exception hook at CRITICAL, third-party noise at WARNING)
+- [x] Logging added to every module with logic: data, degrade, training (progress, checkpoints, non-finite loss), inference, detection, baselines, evaluation, user study, scripts, restoration service, Streamlit app (user actions, no file names). All 38 `print` calls replaced.
+- [x] Errors are logged and re-raised unchanged (checkpoint loading, image reading, config reading, split loading). Found and fixed two silent `except` blocks and one swallowed exception in the app.
+- [x] Tests: `tests/test_logging_config.py` (17) and `tests/test_logging_coverage.py` (no `print`, every code module has a logger, entry points configure logging, no silent `except: pass`, uploaded file names never logged). Full suite: 252 pass.
+- [x] Verified by running: Streamlit AppTest across all presets, `src.detect` (success and missing-checkpoint failure keeps exit code 1 and the original exception), 12-iteration smoke runs of Pix2Pix, VAE1, mapping and scratch training.
+- Not logged because it does not exist here: API requests, database operations, authentication.
+- Known limits: DataLoader worker processes do not write to the log files (only the main process is configured); logs from the earlier training runs in `outputs/*_train.log` predate this system.
 
 ## Notes and deviations
 - Detector masks: `src.detect` default threshold is now 0.3. The sequential baseline's real-photo masks were made earlier at 0.5 (synthetic used ground-truth masks), so that one row used a slightly different mask source.

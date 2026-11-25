@@ -8,6 +8,7 @@ latent-alignment pipeline end to end. Real photos dropped into datasets/real/ re
 
 Output: datasets/real_standin/{train_r,test}/  (700 train, 50 test, distinct source images)
 """
+import logging
 import sys
 import zipfile
 from pathlib import Path
@@ -17,7 +18,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from src.degrade.degrade import degrade
+from src.logging_config import log_startup, setup_logging
 from src.utils import ROOT, load_config
+
+logger = logging.getLogger("scripts.make_standin_real")
 
 DIV_ZIP = ROOT / "Dataset" / "Dataset2.zip"
 PREFIX = "DIV2K_train_HR/DIV2K_train_HR/"
@@ -39,6 +43,8 @@ def standin_effects(img, rng):
 
 
 def main():
+    setup_logging("scripts_make_standin_real")
+    log_startup(logger, "Stand-in real photo creation (synthetic, NOT real photos)")
     cfg = load_config()
     out = ROOT / cfg["paths"]["datasets"] / "real_standin"
     with zipfile.ZipFile(DIV_ZIP) as zf:
@@ -59,7 +65,7 @@ def main():
                 x, _ = degrade(img, rng)
                 x = standin_effects(x, rng)
                 cv2.imwrite(str(dst), cv2.cvtColor(x, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 92])
-    print({k: len(list((out / k).glob("*.jpg"))) for k in splits})
+    logger.info("Stand-in photos: %s", {k: len(list((out / k).glob("*.jpg"))) for k in splits})
 
 
 if __name__ == "__main__":

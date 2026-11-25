@@ -21,3 +21,11 @@ loss:
   alpha: 10     # VAE l1 reconstruction
   lambda1: 60   # latent l1 in T
   lambda2: 10   # feature matching in T
+logging:
+  level: INFO            # file level: DEBUG, INFO, WARNING, ERROR, CRITICAL (env PHOTOREVIVE_LOG_LEVEL overrides)
+  console_level: null    # null = same as level
+  dir: logs              # relative to the repository root
+  max_mb: 5              # rotate a log file at this size
+  backups: 5             # rotated files kept
+  console: true
+  third_party_level: WARNING
