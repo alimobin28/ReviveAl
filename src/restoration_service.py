@@ -14,9 +14,13 @@ The AI engines need checkpoints in checkpoints/ (git-ignored). The latent models
 damage only; see docs/REPORT.md for what that means for real photos.
 """
 import io
+import json
 import logging
+import re
+import threading
 import time
-from dataclasses import dataclass, field
+import zipfile
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -42,6 +46,10 @@ MAX_PIXELS = 36_000_000
 MIN_SIDE = 32
 MAX_SIDE_AI = 512        # latent models: attention memory grows with the square of the image area
 MAX_SIDE_CLASSICAL = 1600
+MAX_BATCH_FILES = 20
+HISTORY_LIMIT = 8
+MAX_SETTINGS_BYTES = 64 * 1024
+MAX_MASK_BYTES = 8 * 1024 * 1024
 
 ENGINES: Dict[str, dict] = {
     "ours_full": {"label": "AI: latent model, local + global (C)", "needs": ["vae1", "vae2", "map_full"], "t": "map_full",
@@ -253,6 +261,8 @@ class RestorationService:
         self._latent: Dict[str, tuple] = {}
         self._pix2pix = None
         self._detector = None
+        self._vaes = None
+        self._lock = threading.RLock()  # one service is shared by all browser sessions
 
     # -- availability
     def engine_status(self) -> Dict[str, dict]:
@@ -268,31 +278,45 @@ class RestorationService:
 
     # -- lazy model loading
     def _load_detector(self):
-        if self._detector is None:
-            import torch
-            from src.models.unet_scratch import ScratchUNet
-            net = ScratchUNet().to(self.device).eval()
-            net.load_state_dict(torch.load(ckpt_path("scratch_unet", self.cfg).with_suffix(".pth"),
-                                           map_location=self.device)["net"])
-            self._detector = net
-            logger.info("Scratch detector loaded on %s", self.device)
+        with self._lock:
+            if self._detector is None:
+                import torch
+                from src.models.unet_scratch import ScratchUNet
+                net = ScratchUNet().to(self.device).eval()
+                net.load_state_dict(torch.load(ckpt_path("scratch_unet", self.cfg).with_suffix(".pth"),
+                                               map_location=self.device)["net"])
+                self._detector = net
+                logger.info("Scratch detector loaded on %s", self.device)
         return self._detector
 
     def _load_latent(self, t_name: str):
-        if t_name not in self._latent:
-            from src.infer import load_pipeline
-            self._latent[t_name] = load_pipeline(self.cfg, t_name, dev=self.device)
-        return self._latent[t_name]
+        with self._lock:
+            if t_name not in self._latent:
+                if self._vaes is None:
+                    from src.infer import load_pipeline
+                    e, t, g = load_pipeline(self.cfg, t_name, dev=self.device)
+                    self._vaes = (e, g)
+                else:  # reuse the VAEs, read only the mapping network
+                    import torch
+                    from src.models.mapping import MappingNetwork
+                    ck = torch.load(ckpt_path(t_name, self.cfg).with_suffix(".pth"), map_location=self.device)
+                    t = MappingNetwork(self.cfg["latent_channels"], use_global=ck["use_global"], fusion=ck["fusion"])
+                    t.load_state_dict(ck["T"])
+                    t = t.to(self.device).eval()
+                    logger.info("Mapping network %s loaded (VAEs reused)", t_name)
+                self._latent[t_name] = (self._vaes[0], t, self._vaes[1])
+            return self._latent[t_name]
 
     def _load_pix2pix(self):
-        if self._pix2pix is None:
-            import torch
-            from src.models.pix2pix import UNetGenerator
-            g = UNetGenerator().to(self.device).eval()
-            g.load_state_dict(torch.load(ckpt_path("pix2pix", self.cfg).with_suffix(".pth"),
-                                         map_location=self.device)["G"])
-            self._pix2pix = g
-            logger.info("Pix2Pix generator loaded on %s", self.device)
+        with self._lock:
+            if self._pix2pix is None:
+                import torch
+                from src.models.pix2pix import UNetGenerator
+                g = UNetGenerator().to(self.device).eval()
+                g.load_state_dict(torch.load(ckpt_path("pix2pix", self.cfg).with_suffix(".pth"),
+                                             map_location=self.device)["G"])
+                self._pix2pix = g
+                logger.info("Pix2Pix generator loaded on %s", self.device)
         return self._pix2pix
 
     # -- steps
@@ -320,8 +344,11 @@ class RestorationService:
     # -- main entry
     def restore(self, img: np.ndarray, opts: RestoreOptions,
                 progress: Optional[Callable[[float, str], None]] = None,
-                original_size: Optional[Tuple[int, int]] = None) -> RestoreResult:
-        """img: HxWx3 uint8 RGB (already validated). Raises RestorationError on failure."""
+                original_size: Optional[Tuple[int, int]] = None,
+                mask_override: Optional[np.ndarray] = None) -> RestoreResult:
+        """img: HxWx3 uint8 RGB (already validated). mask_override: HxW {0,1} at the working size (see
+        working_image), used instead of the automatic detector when damage removal is on.
+        Raises RestorationError on failure."""
         cb = progress or (lambda f, m: None)
         if opts.engine not in ENGINES:
             logger.error("Unknown restoration engine requested: %r", opts.engine)
@@ -336,8 +363,7 @@ class RestorationService:
                     opts.engine, img.shape[1], img.shape[0], opts.remove_damage, opts.denoise, opts.strength, opts.max_side)
         try:
             spec = ENGINES[opts.engine]
-            limit = min(opts.max_side, MAX_SIDE_AI if spec["ai"] else MAX_SIDE_CLASSICAL)
-            work, resized = fit_image(img, limit)
+            work, resized = working_image(img, opts)
             if resized:
                 notes.append(f"Resized from {img.shape[1]}x{img.shape[0]} to {work.shape[1]}x{work.shape[0]} for processing.")
             base = work.copy()
@@ -346,7 +372,12 @@ class RestorationService:
             mask = None
             if opts.remove_damage and opts.engine != "enhance_only":
                 cb(0.15, "Detecting scratches, cracks and dust")
-                mask, how = self.damage_mask(work, opts)
+                if mask_override is not None:
+                    if mask_override.shape != work.shape[:2]:
+                        raise RestorationError("The edited mask does not match the photo. Reset the mask and try again.")
+                    mask, how = (mask_override > 0).astype(np.uint8), "edited by you"
+                else:
+                    mask, how = self.damage_mask(work, opts)
                 steps.append(f"Damage mask ({how}): {100 * mask.mean():.1f}% of pixels")
 
             out = work
@@ -402,3 +433,212 @@ class RestorationService:
                     logger.debug("torch.cuda.empty_cache() failed after out-of-memory", exc_info=True)
                 raise RestorationError("Out of memory. Lower the working size and try again.") from exc
             raise RestorationError(f"Restoration failed ({type(exc).__name__}): {exc}") from exc
+
+    # -- several engines / several files
+    def compare(self, img: np.ndarray, engines: List[str], opts: RestoreOptions, mask: Optional[np.ndarray] = None,
+                progress: Optional[Callable[[float, str], None]] = None) -> Dict[str, dict]:
+        """Run several engines on the same photo at one shared working size with one shared mask.
+        Returns {engine: {"result": RestoreResult} or {"error": message}}; one failure does not stop the rest."""
+        if not engines:
+            return {}
+        shared = replace(opts, max_side=shared_max_side(engines, opts), upscale_back=False)
+        if mask is None and shared.remove_damage:
+            work, _ = working_image(img, replace(shared, engine=engines[0]))
+            mask, _how = self.damage_mask(work, shared)
+        out: Dict[str, dict] = {}
+        for i, engine in enumerate(engines):
+            if progress:
+                progress(i / len(engines), f"Running {ENGINES.get(engine, {}).get('label', engine)}")
+            try:
+                out[engine] = {"result": self.restore(img, replace(shared, engine=engine), mask_override=mask)}
+            except RestorationError as exc:
+                out[engine] = {"error": str(exc)}
+        if progress:
+            progress(1.0, "Done")
+        return out
+
+    def restore_batch(self, files: List[Tuple[str, bytes]], opts: RestoreOptions, fmt: str = "PNG", quality: int = 95,
+                      progress: Optional[Callable[[float, str], None]] = None) -> Tuple[Optional[bytes], List[dict]]:
+        """Restore many files. Bad files are reported and skipped. Returns (zip bytes or None, one row per file)."""
+        if len(files) > MAX_BATCH_FILES:
+            raise RestorationError(f"At most {MAX_BATCH_FILES} files per batch.")
+        names = unique_names([n for n, _ in files], fmt)
+        report, entries = [], []
+        for i, ((name, data), out_name) in enumerate(zip(files, names)):
+            if progress:
+                progress(i / max(len(files), 1), f"File {i + 1} of {len(files)}")
+            row = {"file": name, "status": "restored", "detail": "", "output": out_name}
+            try:
+                img, _ = validate_upload(name, data)
+                res = self.restore(img, opts, original_size=(img.shape[1], img.shape[0]))
+                entries.append((out_name, encode_image(res.restored, fmt, quality)))
+                row["detail"] = f"{res.seconds:.1f} s"
+            except (ImageValidationError, RestorationError) as exc:
+                row.update(status="skipped", detail=str(exc), output="")
+            except Exception as exc:  # one broken file must never end the batch
+                logger.exception("Batch item %d failed unexpectedly", i + 1)
+                row.update(status="skipped", detail=f"Unexpected problem ({type(exc).__name__})", output="")
+            report.append(row)
+        if progress:
+            progress(1.0, "Done")
+        logger.info("Batch finished: %d restored, %d skipped", len(entries), len(files) - len(entries))
+        return (make_zip(entries) if entries else None), report
+
+
+# ---------------------------------------------------------------- geometry and masks
+def transform_image(img: np.ndarray, quarter_turns: int = 0, flip_h: bool = False, flip_v: bool = False,
+                    keep_x: Tuple[int, int] = (0, 100), keep_y: Tuple[int, int] = (0, 100)) -> np.ndarray:
+    """Rotate clockwise in 90 degree steps, then flip, then crop to the kept percent ranges."""
+    k = int(quarter_turns) % 4
+    out = np.rot90(img, -k) if k else img
+    if flip_h:
+        out = out[:, ::-1]
+    if flip_v:
+        out = out[::-1]
+    h, w = out.shape[:2]
+    for lo, hi in (keep_x, keep_y):
+        if not 0 <= lo < hi <= 100:
+            raise ImageValidationError("The crop range is invalid.")
+    x0, x1 = round(w * keep_x[0] / 100), round(w * keep_x[1] / 100)
+    y0, y1 = round(h * keep_y[0] / 100), round(h * keep_y[1] / 100)
+    if min(x1 - x0, y1 - y0) < MIN_SIDE:
+        raise ImageValidationError(f"The cropped area is smaller than {MIN_SIDE} px. Widen the crop.")
+    return np.ascontiguousarray(out[y0:y1, x0:x1])
+
+
+def working_image(img: np.ndarray, opts: RestoreOptions) -> Tuple[np.ndarray, bool]:
+    """The image as the chosen engine will see it: (image, was_downscaled)."""
+    cap = MAX_SIDE_AI if ENGINES[opts.engine]["ai"] else MAX_SIDE_CLASSICAL
+    return fit_image(img, min(opts.max_side, cap))
+
+
+def shared_max_side(engines: List[str], opts: RestoreOptions) -> int:
+    caps = [MAX_SIDE_AI if ENGINES[e]["ai"] else MAX_SIDE_CLASSICAL for e in engines]
+    return min([opts.max_side] + caps)
+
+
+def decode_mask(data: bytes, shape: Tuple[int, int]) -> np.ndarray:
+    """PNG bytes from the mask editor (white = damage) to HxW {0,1}. The input is untrusted: check everything."""
+    if not data or len(data) > MAX_MASK_BYTES:
+        raise ImageValidationError("The edited mask is empty or too large.")
+    try:
+        im = Image.open(io.BytesIO(data))
+        if im.format != "PNG" or (im.height, im.width) != tuple(shape):
+            raise ImageValidationError("The edited mask does not match the photo. Reset the mask and try again.")
+        arr = np.asarray(im.convert("L"))
+    except ImageValidationError:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError):
+        raise ImageValidationError("The edited mask could not be read.") from None
+    return (arr > 127).astype(np.uint8)
+
+
+def mask_overlay(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    out = img.copy()
+    out[mask > 0] = (255, 40, 40)
+    return out
+
+
+# ---------------------------------------------------------------- files, settings, history
+def safe_stem(name: str) -> str:
+    stem = Path(str(name).replace("\\", "/").split("/")[-1]).stem
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "_", stem).strip("_")[:60]
+    return stem or "photo"
+
+
+def unique_names(names: List[str], fmt: str) -> List[str]:
+    """Safe output file names, unique case-insensitively (Windows), keeping the input order."""
+    ext = "png" if fmt.upper() == "PNG" else "jpg"
+    used, out = set(), []
+    for n in names:
+        base = f"{safe_stem(n)}_restored"
+        cand, i = f"{base}.{ext}", 2
+        while cand.lower() in used:
+            cand, i = f"{base}_{i}.{ext}", i + 1
+        used.add(cand.lower())
+        out.append(cand)
+    return out
+
+
+def make_zip(entries: List[Tuple[str, bytes]]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:  # images are already compressed
+        for name, data in entries:
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+# name -> (type, allowed choices or (min, max))
+SETTINGS_SCHEMA = {
+    "engine": (str, tuple(ENGINES)), "remove_damage": (bool, None), "damage_source": (str, ("auto", "classical")),
+    "detector_threshold": (float, (0.05, 0.95)), "sensitivity": (float, (0.0, 1.0)), "denoise": (float, (0.0, 1.0)),
+    "white_balance": (bool, None), "contrast": (float, (0.0, 1.0)), "brightness": (int, (-50, 50)),
+    "saturation": (float, (0.5, 2.0)), "sharpen": (float, (0.0, 1.0)), "strength": (float, (0.0, 1.0)),
+    "max_side": (int, (256, 1600)), "upscale_back": (bool, None),
+}
+
+
+def export_settings(opts: RestoreOptions) -> str:
+    return json.dumps({"app": "photorevive", "version": 1, "settings": asdict(opts)}, indent=2)
+
+
+def import_settings(data: bytes) -> RestoreOptions:
+    """Parse an exported settings file. Every key and value is checked; anything unexpected is rejected."""
+    def bad(msg):
+        logger.warning("Settings import rejected: %s", msg)
+        raise ImageValidationError(f"Settings file rejected: {msg}")
+
+    if len(data) > MAX_SETTINGS_BYTES:
+        bad("the file is too large.")
+    try:
+        doc = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        bad("it is not valid JSON.")
+    if not isinstance(doc, dict) or doc.get("app") != "photorevive" or doc.get("version") != 1 \
+            or not isinstance(doc.get("settings"), dict):
+        bad("it is not a PhotoRevive version 1 settings file.")
+    values = {}
+    for key, val in doc["settings"].items():
+        if key not in SETTINGS_SCHEMA:
+            bad("it contains an unknown setting.")
+        kind, rule = SETTINGS_SCHEMA[key]
+        if kind is bool:
+            ok = isinstance(val, bool)
+        elif kind is str:
+            ok = isinstance(val, str) and val in rule
+        else:  # bool is a subclass of int, so exclude it explicitly
+            number = isinstance(val, int) or (kind is float and isinstance(val, float))
+            ok = number and not isinstance(val, bool) and rule[0] <= val <= rule[1]
+        if not ok:
+            bad(f"invalid value for '{key}'.")
+        values[key] = float(val) if kind is float else val
+    if "max_side" in values and (values["max_side"] - 256) % 64:
+        bad("'max_side' must be 256 plus a multiple of 64.")
+    return RestoreOptions(**values)
+
+
+def add_history(history: List[dict], entry: dict, limit: int = HISTORY_LIMIT) -> List[dict]:
+    """Newest first, at most `limit` entries."""
+    return [entry] + history[: max(limit - 1, 0)]
+
+
+def thumbnail(img: np.ndarray, side: int = 160) -> np.ndarray:
+    return fit_image(img, side)[0].copy()
+
+
+def error_advice(message: str) -> str:
+    """A suggested next step for an error message shown to the user."""
+    m = message.lower()
+    for needle, advice in (
+            ("out of memory", "Lower the working size, crop the photo, or close other programs using the GPU."),
+            ("model files missing", "Copy the listed .pth files into checkpoints/, or choose the OpenCV or enhancement-only engine."),
+            ("too large", "Resize or crop the image in another program, or save it as JPEG, then upload it again."),
+            ("too small", "Use a larger scan or widen the crop."),
+            ("mask", "Press 'Discard mask edits' and edit the mask again."),
+            ("heic", "Convert the photo to JPEG, or install pillow-heif."),
+            ("not an image", "Open the file in a photo viewer and save it again as PNG or JPEG."),
+            ("corrupt", "Open the file in a photo viewer and save it again as PNG or JPEG."),
+            ("settings file", "Export a fresh settings file from this app and edit only the values.")):
+        if needle in m:
+            return advice
+    return "Try another engine or a smaller working size. Details are in logs/app.errors.log."

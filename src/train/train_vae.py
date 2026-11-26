@@ -50,6 +50,7 @@ def main():
     ap.add_argument("--no-latent-disc", action="store_true", help="fallback: VAE1 without D_R,X")
     ap.add_argument("--kl-weight", type=float, default=0.01)
     ap.add_argument("--name", default=None)
+    ap.add_argument("--init", default=None, help="checkpoint name to continue from (weights only; optimizers start fresh)")
     args = ap.parse_args()
     name = args.name or args.which + ("_nolat" if args.no_latent_disc else "")
     setup_logging(f"train_{name}")
@@ -69,6 +70,9 @@ def main():
         real_it = cycle(make_loader(real_ds, bs, True, nw))
         real_val = RealDataset("test", cfg, train=False)
     vae = VAE(cfg["latent_channels"]).to(dev)
+    if args.init:
+        vae.load_state_dict(torch.load(ckpt_path(f"{args.init}.pth", cfg), map_location=dev)["vae"])
+        logger.info("Initialised VAE weights from %s.pth", args.init)
     D = init_weights(PatchDiscriminator(in_ch=3)).to(dev)
     use_lat = vae1 and not args.no_latent_disc
     DL = LatentDiscriminator(cfg["latent_channels"]).to(dev) if use_lat else None

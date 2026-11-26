@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = sorted([*ROOT.glob("src/**/*.py"), *ROOT.glob("scripts/*.py"), ROOT / "Streamlit_Frontend.py"])
+FILES = sorted([*ROOT.glob("src/**/*.py"), *ROOT.glob("scripts/*.py"), *ROOT.glob("app/*.py"),
+                ROOT / "Streamlit_Frontend.py"])
 FILES = [f for f in FILES if "__pycache__" not in f.parts]
 
 # Pure tensor math with no I/O and no decisions worth recording; logging inside would only add hot-path overhead.
@@ -61,7 +62,8 @@ def test_no_silent_exception_handlers(path):
     assert not bad, f"except block that only does `pass` at lines {bad}"
 
 
-@pytest.mark.parametrize("path", [ROOT / "src/restoration_service.py", ROOT / "Streamlit_Frontend.py"], ids=_rel)
+@pytest.mark.parametrize("path", [ROOT / "src/restoration_service.py", ROOT / "Streamlit_Frontend.py",
+                                  *sorted(ROOT.glob("app/*.py"))], ids=_rel)
 def test_upload_file_names_are_never_logged(path):
     leaks = []
     for n in ast.walk(_tree(path)):

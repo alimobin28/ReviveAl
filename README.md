@@ -98,6 +98,8 @@ Synthetic test, 100 DIV2K images (256x256) with a clean reference. Full analysis
 
 - Pix2Pix is best on every metric. The latent pipeline is capped by VAE2's reconstruction of clean images (22.4 dB) at our short training budget.
 - The global branch helps: C is +0.5 dB over B. The latent gap between real-domain and synthetic-domain codes fell from 1.27 to 0.73.
+- With all four defects on every image, Pix2Pix is still best (22.50 dB) and C leads the latent variants (19.00 dB with detector masks, B 18.10, D 18.45). Table: report section 4.7.
+- One informal try on a real damaged photo was poor: creases stayed and faces were smeared (report section 4.8).
 - On a synthetic stand-in for real photos the latent models remove sepia and fading that the other methods keep. This is suggestive only, because no real old photos were available.
 
 ## Limitations
@@ -143,13 +145,24 @@ python -m src.infer --in-dir datasets/div2k_test/x --out-dir outputs/ours_full/s
 python -m src.baselines.infer_pix2pix --in-dir datasets/div2k_test/x --out-dir outputs/pix2pix/synthetic
 python -m src.baselines.run_baselines --method dip --in-dir datasets/div2k_test/x --out-dir outputs/dip/synthetic
 python scripts/run_eval.py                 # writes outputs/results.csv
+sh scripts/run_full_defects.sh             # heavier damage set -> outputs/results_div2k_test_full.csv
 python scripts/make_report_assets.py       # figures and results table in outputs/report/
 
 # 4. tests
 python -m pytest tests -q
 ```
 
-Web app (Streamlit): `streamlit run Streamlit_Frontend.py` opens an **Old Photo Restoration** tab. Upload almost any image (JPG, JFIF, PNG, WEBP, AVIF, BMP, TIFF, GIF and more; HEIC needs `pip install pillow-heif`), pick a preset or engine (the project's latent models C/B/D, Pix2Pix, or OpenCV-only scratch/dust removal), adjust damage removal, denoise and colour settings, then compare before and after with a slider and download PNG or JPEG. The logic is in `src/restoration_service.py`; the AI engines need the weights in `checkpoints/` and are greyed out if missing. The in-app "Limitations" section lists what it cannot do.
+Web app (Streamlit): `streamlit run Streamlit_Frontend.py`. Settings are in the sidebar; the page has three tabs.
+
+- **Old Photo Restoration**, four modes:
+  - *Single photo*: upload almost any image (JPG, JFIF, PNG, WEBP, AVIF, BMP, TIFF, GIF and more; HEIC needs `pip install pillow-heif`), crop, rotate and flip, edit the damage mask with a brush (add, erase, undo, reset), restore, then compare with a slider that has synchronised zoom and pan, and download PNG or JPEG.
+  - *Compare engines*: several engines on the same photo, processing size and damage mask, with the time of each.
+  - *Batch*: up to 20 photos with the automatic mask; bad files are skipped and reported; one ZIP download.
+  - *History*: the last 8 single-photo results of this browser session.
+- **Results**: the saved evaluation tables, charts and figures from `outputs/`. Nothing is recomputed.
+- **About and Limitations**.
+
+Settings can be exported and imported as JSON (every value is validated). The AI engines process at most 512 px on the long side and need the weights in `checkpoints/`; engines without weights are not offered. `.streamlit/config.toml` sets the light and dark theme, turns off Streamlit usage statistics, hides tracebacks, limits uploads to 25 MB and binds the server to `localhost` (remove `server.address` to reach it from other devices). The UI is in `app/`, the logic in `src/restoration_service.py`. The comparison viewer and mask editor are small JavaScript components (`app/static/`) built on Streamlit's own component API, so there is no extra package.
 
 User study: `python -m src.eval.user_study build --methods input pix2pix ours_full ...` writes blind, shuffled material and a private `key.json`; `python -m src.eval.user_study tabulate` summarises the filled-in `responses.csv`.
 
@@ -177,7 +190,8 @@ src/
   infer.py    restore images: r -> E_R,X -> T -> G_Y
   detect.py   scratch detector -> defect masks
 scripts/      data preparation, test set, evaluation, report figures
-tests/        pytest suite (38 tests)
+app/          web app UI: sidebar, tabs, comparison viewer and mask editor (static/*.js)
+tests/        pytest suite (328 tests)
 configs/      base.yaml (seed, sizes, loss weights)
 docs/         REPORT.md
 GEN_AI_Implementation/   step-by-step plan, one README per step

@@ -75,7 +75,8 @@ No git commands are run (user instruction); all work is uncommitted/untracked on
 - [x] `src/restoration_service.py`: restoration logic, no Streamlit code (engines: latent C/B/D, Pix2Pix, OpenCV classical, enhancement only)
 - [x] `tests/test_restoration_service.py` (47 tests: validation of 15 formats and 9 colour modes, 16-bit, animated GIF, EXIF rotation, image ops, pipeline, all AI engines on a 203x301 image). Full suite: 85 pass
 - [x] Verified: Streamlit AppTest drove the app through all presets and engines with no errors; `streamlit run` served HTTP 200 and a healthy `/_stcore/health`
-- [ ] Not verified: visual layout in a real browser (no browser was available), the before/after slider's JavaScript in a browser, uploads from a real browser file dialog, behaviour on real old photos
+- [~] Real browser: the user ran the app and uploaded a photo; the screenshot shows the settings, result and comparison view rendering. Not confirmed: slider dragging, download, other screen sizes.
+- [x] Tried on one damaged real photo (informal): **poor result**, creases not removed, faces smeared. Recorded in docs/REPORT.md 4.8. Fix needs crease/fold degradation and retraining (not done).
 - Known limits: AI engines work up to 512 px; no face-specific restoration; OpenCV detector is a heuristic; no model checkpoints are shipped (greyed out if missing)
 
 ## Step 12: Centralised logging
@@ -86,6 +87,78 @@ No git commands are run (user instruction); all work is uncommitted/untracked on
 - [x] Verified by running: Streamlit AppTest across all presets, `src.detect` (success and missing-checkpoint failure keeps exit code 1 and the original exception), 12-iteration smoke runs of Pix2Pix, VAE1, mapping and scratch training.
 - Not logged because it does not exist here: API requests, database operations, authentication.
 - Known limits: DataLoader worker processes do not write to the log files (only the main process is configured); logs from the earlier training runs in `outputs/*_train.log` predate this system.
+
+## Step 13: Remaining-work pass
+- [x] All 9 method variants evaluated on `div2k_test_full` (all four defects): `sh scripts/run_full_defects.sh` -> `outputs/results_div2k_test_full.csv`. Pix2Pix best (22.50 dB); C over B +0.90 dB (detector masks). Single-defect sets not evaluated.
+- [x] Fixed `scripts/run_eval.py --test`: it compared the standard-set predictions against the other set's ground truth and overwrote `results.csv`. Main `results.csv` confirmed unchanged by the new run.
+- [x] README and docs/REPORT.md updated: test count (252), web app, logging, heavier-damage results, real-photo failure
+
+## Step 14: Paper-aligned work that needs no user input (in progress)
+
+Paper check (2026-11-26, from the paper text): 14.1 "lr 0.0002 for the first 100 epochs, with linear decay"; 14.2 "we solely train the parameters of the latent mapping network T and fix the two VAEs"; 14.3 PSNR/SSIM/LPIPS/FID (Table 1) and BRISQUE (Table 3); 14.4 Table 3 rows Pix2Pix, VAEs, VAEs-TS, full model with Wasserstein and BRISQUE. Difference: in the paper's VAEs-TS row the VAEs are NOT fixed while the mapping is learned; our run without the latent discriminator keeps them fixed, so it approximates that row and the report must say so.
+
+Scope: only work that follows the paper (Wan et al., CVPR 2020) and can be done with the data, code and GPU already here. Removed because the paper does not do it: crease/fold/tear damage, single-defect test sets, retraining the detector, Pix2Pix or VAE1 on new damage. Not included because they need you: real photos, annotated masks, user study, browser checks, any git command, and the official pretrained model (a download that the proposal keeps as an external reference only).
+
+Rules for every phase: the stored test sets `datasets/div2k_test` and `datasets/div2k_test_full` are not changed, so the numbers already in docs stay reproducible. New models get new checkpoint names (`*_v2`) and replace the current ones only if the gate in 14.3 is passed. Each phase ends with `python -m pytest tests -q` green, its numbers written into this file, and logs in `logs/`. New scripts call `setup_logging` and use no `print` (enforced by `tests/test_logging_coverage.py`).
+
+### 14.0 Safety copy (5 min)
+- [x] Copy `checkpoints/*.pth` to `checkpoints/v1/` and `outputs/results*.csv` to `outputs/v1/`. Nothing is deleted at any later step.
+- Done when: the 7 checkpoints and 2 CSV files exist in the `v1` folders with identical sizes.
+
+### 14.1 Longer VAE2 training (~1.5 to 2 h)
+Paper: VAEs trained for 100 epochs plus linear decay; we trained 10. VAE2 reconstructs clean images at only 22.37 dB, which caps every latent variant (REPORT 4.3). The paper gives no KL weight, so the value stays our choice.
+- [x] `src/train/train_vae.py`: add `--init <checkpoint>` to continue from existing weights (load the `vae` state dict; optimizers start fresh).
+- [x] `scripts/vae_roundtrip.py` (reproduces REPORT 4.3: vae2 clean 22.37 / 0.789, vae1 degraded 23.88 / 0.829, no T 11.88 / 0.287): the round-trip measurements from REPORT 4.3 as a reusable script (VAE2 on clean, VAE1 on degraded, VAE1 into VAE2 without T), so before and after are measured the same way.
+- [x] Train `vae2_v2` (done, 5620 its, 1344 s): `--init vae2 --kl-weight 0.001 --epochs 10 --decay-epochs 5`.
+- Gate G-VAE2: keep `vae2_v2` only if the clean round trip beats 22.37 dB PSNR and 0.789 SSIM; otherwise try one more run with `--kl-weight 0.0001`; if that also fails, keep `vae2` and record the result.
+- Done when: round-trip table for `vae2` and `vae2_v2` written here and in REPORT.
+- **G-VAE2 PASSED.** Clean round trip: vae2 22.37 / 0.789 -> vae2_v2 **24.37 / 0.868** (vae1 into vae2_v2 without T: 12.15 / 0.313).
+
+### 14.2 Retrain mapping T on the better VAE2 (~1 to 1.5 h, one job at a time)
+Paper: T is trained with both VAEs frozen, so a new VAE2 means a new T. Only runs if G-VAE2 passed.
+- [~] (running via `scripts/run_mapping_v2.sh`) `map_local_v2`, `map_full_v2`, `map_nofuse_v2`: 5 epochs each (same budget as v1), `--vae1 vae1 --vae2 vae2_v2`, one after another (parallel runs filled GPU memory last time).
+- Done when: 3 new checkpoints, logs in `logs/train_map_*_v2.log`, no non-finite-loss errors.
+
+### 14.3 Evaluate v2 and decide (~1 h)
+Paper metrics only: PSNR, SSIM, LPIPS, FID on synthetic data; BRISQUE on (stand-in) real photos.
+- [ ] Run B, C, D with the `_v2` checkpoints (`src.infer --vae2 vae2_v2 --t map_*_v2`) on `div2k_test` and `div2k_test_full`, and on the stand-in photos for BRISQUE. Evaluate with `scripts/run_eval.py`.
+- Gate G-v2: promote v2 (copy to the standard names used by the app) only if C_v2 beats C_v1 in PSNR on both `div2k_test` and `div2k_test_full`. Otherwise keep v1 in the app and report v2 as a negative result.
+- Done when: v1 vs v2 table in REPORT with the gate decision written down.
+
+### 14.4 Latent ablation, paper Table 3 style (~2.5 h)
+Paper Table 3 compares Pix2Pix, VAEs, VAEs with two-stage training, and the full model (with latent discriminator), using the Wasserstein distance between Z_R and Z_X and BRISQUE.
+- [ ] `vae1_nolat`: `train_vae --which vae1 --no-latent-disc --epochs 10 --decay-epochs 5` (same budget as `vae1`).
+- [ ] Report W(Z_R, Z_X) per epoch for VAE1 with and without the latent discriminator (our versions of the rows "VAEs-TS" and "full model").
+- [ ] Train `map_full_nolat` on `vae1_nolat` (5 epochs) and report BRISQUE on the stand-in photos next to `map_full`.
+- Done when: the table is in REPORT, marked as not numerically comparable to the paper (different distance definition, stand-in instead of real photos).
+
+### 14.5 Docs and app (~1 h)
+- [ ] REPORT: VAE2 round trip, v1 vs v2, latent ablation; update Summary, Limitations and "Not done".
+- [ ] README: new commands (`--init`, `vae_roundtrip.py`), results headline, test count.
+- [ ] App: if v2 is promoted, the app picks it up through the standard checkpoint names; no UI change.
+- [ ] This file: tick boxes with numbers.
+
+### Expected total
+About 6 to 8 h of mostly unattended GPU time plus about 2 h of coding and checks. Estimates come from earlier runs on this GPU when it was shared between jobs; not measured for single jobs.
+
+### Risks
+- A better VAE2 may still not reach Pix2Pix: the bound moves only if the round trip improves.
+- Nothing here addresses the real-photo failure from REPORT 4.8 (creases, smeared faces); the paper handles that with real photos, which we do not have.
+- One training run per model: differences under about 0.2 dB are not reliable.
+
+## Step 15: Web app upgrade
+- [x] UI split into `app/` (`common.py`, `restore_tab.py`, `info_tabs.py`, `components.py`, `static/*.js`); `Streamlit_Frontend.py` is a small entry point. New logic only in `src/restoration_service.py`. No model, training or evaluation code changed for this step.
+- [x] Sidebar settings with help text, preset descriptions, reset, JSON export/import with strict validation; stale-result notice
+- [x] Crop / rotate / flip; processing-resolution display and 512 px AI warning
+- [x] Comparison viewer: starts in the middle, mouse / touch / keyboard, fits portrait and landscape, synchronised zoom and pan
+- [x] Mask editor: add / erase, brush size, undo, reset to detected, clear, apply; the applied mask goes to the engines. No new dependency
+- [x] Compare engines, batch with ZIP, session history (8), Results tab, About and Limitations tab
+- [x] `.streamlit/config.toml`: light + dark theme, no usage statistics, no tracebacks, 25 MB uploads, localhost only
+- [x] Each network loaded once (VAE pair shared by mapping variants; test checks outputs equal the plain loader)
+- [x] Verified: 328 tests (GPU and GPU-hidden); AppTest over tabs, modes, all 6 engines and presets; missing-weights AppTest (only OpenCV and enhancement engines offered, restore works); Playwright + headless Edge on a CPU server: 41 end-to-end checks and 7 settings checks, no page errors, no requests to external hosts; screenshots of light, dark, 390 px wide viewed
+- [x] Bugs found by that testing and fixed: dark mode was locked to light; the settings-import message was hidden inside a collapsed expander
+- [ ] Not verified: real phone or tablet (touch was emulated, single tap only), pinch zoom, Ctrl+wheel zoom, Firefox and Safari, screen reader, measured colour contrast, real CUDA out-of-memory, a browser run with the app on GPU
+- Known limits: painting the mask needs a pointer (keyboard can only switch tools, change brush size and undo); batch uses the automatic mask and no crop; history keeps single-photo results only and is lost on reload
 
 ## Notes and deviations
 - Detector masks: `src.detect` default threshold is now 0.3. The sequential baseline's real-photo masks were made earlier at 0.5 (synthetic used ground-truth masks), so that one row used a slightly different mask source.
