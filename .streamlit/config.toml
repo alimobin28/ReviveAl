@@ -1,0 +1,22 @@
+# Theme: light and dark are both defined so the app follows the viewer's system setting (and the menu choice).
+[theme]
+baseRadius = "medium"
+font = "sans-serif"
+
+[theme.light]
+primaryColor = "#b83a4b"
+
+[theme.dark]
+primaryColor = "#d9576a"
+
+# Privacy and safety
+[browser]
+gatherUsageStats = false      # no usage data leaves the machine
+
+[client]
+showErrorDetails = "none"     # never show tracebacks in the browser (they are written to logs/)
+toolbarMode = "viewer"
+
+[server]
+address = "localhost"         # reachable from this computer only; remove to allow other devices on the network
+maxUploadSize = 25            # MB per file, same limit as the app's own check

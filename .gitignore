@@ -1,0 +1,10 @@
+Dataset/
+datasets/
+outputs/
+checkpoints/
+.venv/
+__pycache__/
+*.pth
+*.pt
+.pytest_cache/
+logs/

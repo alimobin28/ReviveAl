@@ -1,0 +1,6 @@
+{
+  "include": ["src", "scripts", "tests"],
+  "typeCheckingMode": "off",
+  "reportMissingImports": "warning",
+  "reportUndefinedVariable": "error"
+}
