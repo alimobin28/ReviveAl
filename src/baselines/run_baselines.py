@@ -1,12 +1,3 @@
-"""Baselines that restore a directory of images: DIP and sequential BM3D + inpainting.
-
-python -m src.baselines.run_baselines --method dip  --in-dir datasets/div2k_test/x --out-dir outputs/dip/synthetic
-python -m src.baselines.run_baselines --method seq  --in-dir datasets/div2k_test/x --out-dir outputs/sequential/synthetic --masks datasets/div2k_test/mask
-
-Deviation from the proposal: EdgeConnect has no pretrained weights in this repo and training it is out of budget,
-so the sequential baseline is BM3D denoising followed by OpenCV Telea inpainting of the defect mask.
-DIP is blind (no mask) with a fixed iteration budget, the same for every image.
-"""
 import argparse
 import logging
 from pathlib import Path
@@ -25,11 +16,17 @@ logger = logging.getLogger(__name__)
 
 # ---------- Deep Image Prior ----------
 class DIPNet(nn.Module):
-    """Small encoder-decoder with skip connections (reduced version of the 'skip' net of Ulyanov et al.)."""
-
+    # This method builds the small network used for Deep Image Prior.
+    # It creates four downsampling blocks that make the image features smaller.
+    # It also creates narrow skip connections and four upsampling blocks.
+    # A final one by one convolution turns the features into three color channels.
     def __init__(self, in_ch=32, ch=64, depth=4, skip_ch=4):
         super().__init__()
 
+        # This small helper builds one convolution block.
+        # It takes the input channels, output channels and stride.
+        # It adds two rounds of convolution, batch normalization and LeakyReLU.
+        # Only the first convolution uses the given stride, which controls downsampling.
         def cb(i, o, st):
             return nn.Sequential(nn.Conv2d(i, o, 3, st, 1), nn.BatchNorm2d(o), nn.LeakyReLU(0.2, True),
                                  nn.Conv2d(o, o, 3, 1, 1), nn.BatchNorm2d(o), nn.LeakyReLU(0.2, True))
@@ -41,6 +38,10 @@ class DIPNet(nn.Module):
                                                nn.LeakyReLU(0.2, True)) for _ in range(depth)])
         self.out = nn.Conv2d(ch, 3, 1)
 
+    # This method passes the input noise through the network.
+    # It saves the features at every size while going down.
+    # While going up, it resizes the features and joins them with the matching skip features.
+    # It uses a sigmoid at the end, so output values stay between 0 and 1.
     def forward(self, z):
         inputs = [z]
         for d in self.down:
@@ -52,6 +53,10 @@ class DIPNet(nn.Module):
         return torch.sigmoid(self.out(x))
 
 
+# This function restores one image with Deep Image Prior.
+# It creates a new network and fixed random noise using a set seed.
+# It trains the network to copy the damaged image, adding a little new noise at each step.
+# After the set number of steps, it returns the output made from the clean fixed noise.
 def dip_restore(img_rgb: np.ndarray, iters=400, lr=0.01, dev="cuda", seed=0) -> np.ndarray:
     logger.debug("DIP: image %dx%d iters=%d lr=%s", img_rgb.shape[1], img_rgb.shape[0], iters, lr)
     torch.manual_seed(seed)
@@ -71,6 +76,10 @@ def dip_restore(img_rgb: np.ndarray, iters=400, lr=0.01, dev="cuda", seed=0) -> 
 
 
 # ---------- Sequential: BM3D then inpainting ----------
+# This function restores an image in two classic steps without a neural network.
+# First, it removes noise with the BM3D method.
+# Next, if a mask has damaged pixels, it makes the mask slightly bigger.
+# It then fills those areas with OpenCV Telea inpainting and returns the image.
 def sequential_restore(img_rgb: np.ndarray, mask: np.ndarray = None, sigma=0.08) -> np.ndarray:
     logger.debug("Sequential: BM3D sigma=%s, inpaint=%s", sigma, mask is not None and bool(mask.any()))
     den = bm3d.bm3d(img_rgb.astype(np.float32) / 255.0, sigma_psd=sigma)
@@ -81,6 +90,10 @@ def sequential_restore(img_rgb: np.ndarray, mask: np.ndarray = None, sigma=0.08)
     return den
 
 
+# This is the command line program for the DIP and sequential baselines.
+# It reads the chosen method, folders, optional masks, step count and image limit.
+# It runs the chosen method on each image in the input folder.
+# It saves every result as a PNG and logs how many images were processed.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--method", choices=["dip", "seq"], required=True)

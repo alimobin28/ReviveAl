@@ -1,18 +1,3 @@
-"""Old-photo restoration service used by Streamlit_Frontend.py. No Streamlit imports here.
-
-Pipeline (each step optional, driven by RestoreOptions):
-  validate upload -> fit to working size -> damage mask -> restoration engine -> denoise
-  -> colour / contrast / sharpen -> blend with the original -> encode for download
-
-Engines
-  ours_full / ours_local / ours_nofuse : the project's latent models (src/infer.py), variants C / B / D
-  pix2pix                              : the project's Pix2Pix baseline (variant A)
-  classical                            : OpenCV only (damage mask + Telea inpainting), needs no weights
-  enhance_only                         : colour / contrast / sharpen only, nothing is inpainted
-
-The AI engines need checkpoints in checkpoints/ (git-ignored). The latent models were trained on synthetic
-damage only; see docs/REPORT.md for what that means for real photos.
-"""
 import io
 import json
 import logging
@@ -65,11 +50,11 @@ ENGINES: Dict[str, dict] = {
 
 
 class ImageValidationError(ValueError):
-    """The uploaded file cannot be used; the message is safe to show to the user."""
+    pass
 
 
 class RestorationError(RuntimeError):
-    """Restoration failed; the message is safe to show to the user."""
+    pass
 
 
 @dataclass
@@ -101,8 +86,11 @@ class RestoreResult:
 
 
 # ---------------------------------------------------------------- validation / io
+# This helper converts any Pillow image mode into a normal RGB array.
+# It puts transparent images on a white background.
+# It rescales 16 bit and floating point images to the range 0 to 255.
+# Other modes are converted directly into RGB.
 def _to_rgb_uint8(im: Image.Image) -> np.ndarray:
-    """Any Pillow mode (palette, alpha, CMYK, 16-bit, float, ...) to HxWx3 uint8 RGB."""
     if im.mode in ("RGBA", "LA", "PA", "RGBa", "La") or (im.mode == "P" and "transparency" in im.info):
         rgba = im.convert("RGBA")
         bg = Image.new("RGB", rgba.size, (255, 255, 255))
@@ -116,9 +104,11 @@ def _to_rgb_uint8(im: Image.Image) -> np.ndarray:
     return np.asarray(im.convert("RGB"), dtype=np.uint8).copy()
 
 
+# This function checks and decodes an uploaded image.
+# It passes the work to `_decode_upload`.
+# If the upload is rejected, it logs a warning and raises the error again.
+# If it succeeds, it logs only format and size details and returns the image with them.
 def validate_upload(name: str, data: bytes) -> Tuple[np.ndarray, dict]:
-    """Decode an uploaded image of (almost) any format into an RGB uint8 array. Raises ImageValidationError.
-    The file extension is ignored: the content decides. The file name is never logged."""
     try:
         arr, info = _decode_upload(name, data)
     except ImageValidationError as exc:
@@ -128,6 +118,10 @@ def validate_upload(name: str, data: bytes) -> Tuple[np.ndarray, dict]:
     return arr, info
 
 
+# This function does the actual checking and decoding of an upload.
+# It rejects empty files, very large files and images that are too big or too small.
+# It tries Pillow first, fixes the photo orientation and takes the first frame of animations.
+# If Pillow fails, it tries OpenCV, and raises a clear error if that also fails.
 def _decode_upload(name: str, data: bytes) -> Tuple[np.ndarray, dict]:
     if not data:
         raise ImageValidationError("The file is empty.")
@@ -161,8 +155,11 @@ def _decode_upload(name: str, data: bytes) -> Tuple[np.ndarray, dict]:
     return arr, {"format": fmt, "width": arr.shape[1], "height": arr.shape[0], "bytes": len(data)}
 
 
+# This function shrinks an image if it is too large.
+# It compares the longest side with the allowed maximum.
+# It keeps the aspect ratio while resizing.
+# It returns the image and a flag that says whether it was resized.
 def fit_image(img: np.ndarray, max_side: int) -> Tuple[np.ndarray, bool]:
-    """Downscale so the long side is at most max_side. Returns (image, was_resized)."""
     h, w = img.shape[:2]
     s = max_side / max(h, w)
     if s >= 1:
@@ -171,8 +168,11 @@ def fit_image(img: np.ndarray, max_side: int) -> Tuple[np.ndarray, bool]:
     return cv2.resize(img, (max(1, round(w * s)), max(1, round(h * s))), interpolation=cv2.INTER_AREA), True
 
 
+# This function turns an image into bytes for download.
+# It writes the image into memory instead of a file on disk.
+# It can save as lossless PNG.
+# For other format values, it saves a JPEG with the chosen quality.
 def encode_image(img: np.ndarray, fmt: str = "PNG", quality: int = 95) -> bytes:
-    """Encode an RGB array for download. fmt is 'PNG' (lossless) or 'JPEG'."""
     buf = io.BytesIO()
     im = Image.fromarray(img)
     if fmt.upper() == "PNG":
@@ -183,9 +183,11 @@ def encode_image(img: np.ndarray, fmt: str = "PNG", quality: int = 95) -> bytes:
 
 
 # ---------------------------------------------------------------- classical image operations
+# This function finds damage with classic OpenCV methods.
+# It looks for thin bright and dark marks using top hat and black hat filters.
+# It chooses a threshold based on the sensitivity setting, and tightens it if over 8 percent is selected.
+# It makes the final mask slightly bigger and returns it.
 def classical_damage_mask(img: np.ndarray, sensitivity: float = 0.5) -> np.ndarray:
-    """Thin bright or dark structures (scratches, cracks, dust) via top-hat / black-hat. HxW uint8 {0,1}.
-    Heuristic: textured regions can trigger false positives; the mask is capped at 8% of the image."""
     gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
     resp = np.zeros(gray.shape, np.uint8)
     for k in (5, 9):
@@ -200,12 +202,20 @@ def classical_damage_mask(img: np.ndarray, sensitivity: float = 0.5) -> np.ndarr
     return cv2.dilate(mask, np.ones((3, 3), np.uint8))
 
 
+# This function fills damaged areas using Telea inpainting.
+# If the mask is empty, it returns the original image.
+# Otherwise, it gives the image and mask to OpenCV.
+# OpenCV fills the marked pixels using nearby pixels.
 def inpaint(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
     if not mask.any():
         return img
     return cv2.inpaint(img, (mask * 255).astype(np.uint8), 3, cv2.INPAINT_TELEA)
 
 
+# This function removes noise from a color image.
+# If the amount is zero or less, it does nothing.
+# It turns the amount into a filter strength.
+# It then uses OpenCV non local means denoising.
 def denoise(img: np.ndarray, amount: float) -> np.ndarray:
     if amount <= 0:
         return img
@@ -213,13 +223,20 @@ def denoise(img: np.ndarray, amount: float) -> np.ndarray:
     return cv2.fastNlMeansDenoisingColored(img, None, h, h, 7, 21)
 
 
+# This function corrects an overall color tint such as sepia or yellowing.
+# It calculates the average of each color channel.
+# It scales each channel to bring the averages closer, with limits on the scaling.
+# It keeps the pixel values valid and returns the new image.
 def gray_world_balance(img: np.ndarray) -> np.ndarray:
-    """Remove a global colour cast (sepia, yellowing) by equalising the channel means."""
     means = img.reshape(-1, 3).mean(0)
     gain = np.clip(means.mean() / np.maximum(means, 1.0), 0.6, 1.6)
     return np.clip(img.astype(np.float32) * gain, 0, 255).astype(np.uint8)
 
 
+# This function improves the local contrast of an image.
+# If the amount is zero, it returns the image unchanged.
+# It converts the image to LAB color space and applies CLAHE only to lightness.
+# It then changes the image back to RGB.
 def enhance_contrast(img: np.ndarray, amount: float) -> np.ndarray:
     if amount <= 0:
         return img
@@ -229,10 +246,18 @@ def enhance_contrast(img: np.ndarray, amount: float) -> np.ndarray:
     return cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
 
 
+# This function makes an image brighter or darker.
+# If the value is zero, it returns the same image.
+# Otherwise, it adds the value to the pixels using OpenCV.
+# OpenCV keeps the result within the valid pixel range.
 def adjust_brightness(img: np.ndarray, beta: int) -> np.ndarray:
     return img if beta == 0 else cv2.convertScaleAbs(img, alpha=1.0, beta=int(beta))
 
 
+# This function changes how strong the colors are.
+# If the factor is very close to one, it does nothing.
+# It converts the image to HSV and multiplies the saturation channel.
+# It limits the values and converts the image back to RGB.
 def adjust_saturation(img: np.ndarray, factor: float) -> np.ndarray:
     if abs(factor - 1.0) < 1e-3:
         return img
@@ -241,8 +266,11 @@ def adjust_saturation(img: np.ndarray, factor: float) -> np.ndarray:
     return cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB)
 
 
+# This function makes image details look sharper.
+# If the amount is zero, it does nothing.
+# It makes a blurred copy of the image.
+# It uses the difference from that copy to strengthen edges, which is called unsharp masking.
 def sharpen(img: np.ndarray, amount: float) -> np.ndarray:
-    """Unsharp mask."""
     if amount <= 0:
         return img
     blur = cv2.GaussianBlur(img, (0, 0), 1.2)
@@ -251,8 +279,10 @@ def sharpen(img: np.ndarray, amount: float) -> np.ndarray:
 
 # ---------------------------------------------------------------- service
 class RestorationService:
-    """Holds lazily loaded models. Create one per process (the frontend caches it)."""
-
+    # This method prepares the restoration service.
+    # It loads the config and chooses the GPU or CPU.
+    # It creates empty places to cache the models.
+    # It also creates a lock to protect model loading, without loading any model yet.
     def __init__(self, device: Optional[str] = None):
         import torch
         self.cfg = load_config()
@@ -265,6 +295,10 @@ class RestorationService:
         self._lock = threading.RLock()  # one service is shared by all browser sessions
 
     # -- availability
+    # This method checks which restoration engines can be used.
+    # For each engine, it looks for the checkpoint files it needs.
+    # It records which files are missing.
+    # It returns each engine's label, availability and mask support.
     def engine_status(self) -> Dict[str, dict]:
         out = {}
         for key, spec in ENGINES.items():
@@ -273,10 +307,18 @@ class RestorationService:
                         "ai": spec["ai"], "uses_mask": spec["uses_mask"]}
         return out
 
+    # This method checks whether the learned scratch detector can be used.
+    # It builds the expected checkpoint path.
+    # It looks for the file `scratch_unet.pth`.
+    # It returns true if the file exists and false otherwise.
     def detector_available(self) -> bool:
         return ckpt_path("scratch_unet", self.cfg).with_suffix(".pth").exists()
 
     # -- lazy model loading
+    # This method loads the scratch detector only when needed.
+    # It uses the lock while checking the cache.
+    # On first use, it creates the model, loads the weights and sets evaluation mode.
+    # It returns the cached detector on later calls.
     def _load_detector(self):
         with self._lock:
             if self._detector is None:
@@ -289,6 +331,10 @@ class RestorationService:
                 logger.info("Scratch detector loaded on %s", self.device)
         return self._detector
 
+    # This method loads the models for a chosen latent engine.
+    # The first time, it loads both autoencoders and the mapping network.
+    # For other engines, it reuses the autoencoders and loads only the new mapping network.
+    # It caches the result under the mapping network name and returns it.
     def _load_latent(self, t_name: str):
         with self._lock:
             if t_name not in self._latent:
@@ -307,6 +353,10 @@ class RestorationService:
                 self._latent[t_name] = (self._vaes[0], t, self._vaes[1])
             return self._latent[t_name]
 
+    # This method loads the Pix2Pix generator only when needed.
+    # It protects loading with the shared lock.
+    # It loads the saved weights and sets evaluation mode.
+    # It stores the model and returns the same copy later.
     def _load_pix2pix(self):
         with self._lock:
             if self._pix2pix is None:
@@ -320,12 +370,20 @@ class RestorationService:
         return self._pix2pix
 
     # -- steps
+    # This method chooses how to find damage in an image.
+    # In automatic mode, it uses the learned detector if its file exists.
+    # Otherwise, it uses the OpenCV method.
+    # It returns the mask and the name of the method used.
     def damage_mask(self, img: np.ndarray, opts: RestoreOptions) -> Tuple[np.ndarray, str]:
         if opts.damage_source == "auto" and self.detector_available():
             from src.detect import detect
             return detect(img, self._load_detector(), dev=self.device, thr=opts.detector_threshold), "AI scratch detector"
         return classical_damage_mask(img, opts.sensitivity), "OpenCV morphological detector"
 
+    # This method runs the chosen restoration model.
+    # For latent engines, it pads the image, passes a mask if supported and crops the result.
+    # For Pix2Pix, it calls the tiled restore function.
+    # For any other engine, it returns the image unchanged.
     def _run_engine(self, img, opts, mask):
         spec = ENGINES[opts.engine]
         if spec.get("t"):
@@ -342,13 +400,14 @@ class RestorationService:
         return img
 
     # -- main entry
+    # This is the main method that restores one photo.
+    # It resizes the image, finds damage if needed and runs the chosen engine or classic inpainting.
+    # It then applies denoising, color and detail changes, blending and optional upscaling.
+    # It returns the result with notes and timing, and turns failures into clear restoration errors.
     def restore(self, img: np.ndarray, opts: RestoreOptions,
                 progress: Optional[Callable[[float, str], None]] = None,
                 original_size: Optional[Tuple[int, int]] = None,
                 mask_override: Optional[np.ndarray] = None) -> RestoreResult:
-        """img: HxWx3 uint8 RGB (already validated). mask_override: HxW {0,1} at the working size (see
-        working_image), used instead of the automatic detector when damage removal is on.
-        Raises RestorationError on failure."""
         cb = progress or (lambda f, m: None)
         if opts.engine not in ENGINES:
             logger.error("Unknown restoration engine requested: %r", opts.engine)
@@ -435,10 +494,12 @@ class RestorationService:
             raise RestorationError(f"Restoration failed ({type(exc).__name__}): {exc}") from exc
 
     # -- several engines / several files
+    # This method runs several engines on the same photo.
+    # It gives all engines the same working size.
+    # It also shares one damage mask when damage removal is on.
+    # If one engine has a restoration error, it records it and continues with the others.
     def compare(self, img: np.ndarray, engines: List[str], opts: RestoreOptions, mask: Optional[np.ndarray] = None,
                 progress: Optional[Callable[[float, str], None]] = None) -> Dict[str, dict]:
-        """Run several engines on the same photo at one shared working size with one shared mask.
-        Returns {engine: {"result": RestoreResult} or {"error": message}}; one failure does not stop the rest."""
         if not engines:
             return {}
         shared = replace(opts, max_side=shared_max_side(engines, opts), upscale_back=False)
@@ -457,9 +518,12 @@ class RestorationService:
             progress(1.0, "Done")
         return out
 
+    # This method restores many files in one run.
+    # It limits the batch size and creates safe unique output names.
+    # It restores each file and records bad files as skipped without stopping.
+    # It returns a ZIP of successful results, if there are any, and a report for every file.
     def restore_batch(self, files: List[Tuple[str, bytes]], opts: RestoreOptions, fmt: str = "PNG", quality: int = 95,
                       progress: Optional[Callable[[float, str], None]] = None) -> Tuple[Optional[bytes], List[dict]]:
-        """Restore many files. Bad files are reported and skipped. Returns (zip bytes or None, one row per file)."""
         if len(files) > MAX_BATCH_FILES:
             raise RestorationError(f"At most {MAX_BATCH_FILES} files per batch.")
         names = unique_names([n for n, _ in files], fmt)
@@ -486,9 +550,12 @@ class RestorationService:
 
 
 # ---------------------------------------------------------------- geometry and masks
+# This function rotates, flips and crops an image.
+# It first rotates in steps of 90 degrees and then flips if requested.
+# It checks that the crop percentages are valid and the cropped area is large enough.
+# It returns the final cropped image.
 def transform_image(img: np.ndarray, quarter_turns: int = 0, flip_h: bool = False, flip_v: bool = False,
                     keep_x: Tuple[int, int] = (0, 100), keep_y: Tuple[int, int] = (0, 100)) -> np.ndarray:
-    """Rotate clockwise in 90 degree steps, then flip, then crop to the kept percent ranges."""
     k = int(quarter_turns) % 4
     out = np.rot90(img, -k) if k else img
     if flip_h:
@@ -506,19 +573,29 @@ def transform_image(img: np.ndarray, quarter_turns: int = 0, flip_h: bool = Fals
     return np.ascontiguousarray(out[y0:y1, x0:x1])
 
 
+# This function creates the image size that an engine will actually use.
+# It checks whether the chosen engine uses a learned model.
+# It picks the matching size limit and also respects the user's setting.
+# It calls `fit_image` and returns its result.
 def working_image(img: np.ndarray, opts: RestoreOptions) -> Tuple[np.ndarray, bool]:
-    """The image as the chosen engine will see it: (image, was_downscaled)."""
     cap = MAX_SIDE_AI if ENGINES[opts.engine]["ai"] else MAX_SIDE_CLASSICAL
     return fit_image(img, min(opts.max_side, cap))
 
 
+# This function finds one size limit that works for several engines.
+# It looks at the limit of each chosen engine.
+# It also looks at the user's maximum size.
+# It returns the smallest value.
 def shared_max_side(engines: List[str], opts: RestoreOptions) -> int:
     caps = [MAX_SIDE_AI if ENGINES[e]["ai"] else MAX_SIDE_CLASSICAL for e in engines]
     return min([opts.max_side] + caps)
 
 
+# This function safely reads a mask edited by the user.
+# It checks that the data is not empty or too large.
+# It requires a PNG with the same size as the image.
+# It converts it into zeros and ones, where bright pixels mean damage.
 def decode_mask(data: bytes, shape: Tuple[int, int]) -> np.ndarray:
-    """PNG bytes from the mask editor (white = damage) to HxW {0,1}. The input is untrusted: check everything."""
     if not data or len(data) > MAX_MASK_BYTES:
         raise ImageValidationError("The edited mask is empty or too large.")
     try:
@@ -533,6 +610,10 @@ def decode_mask(data: bytes, shape: Tuple[int, int]) -> np.ndarray:
     return (arr > 127).astype(np.uint8)
 
 
+# This function shows the damage mask on top of the photo.
+# It makes a copy of the image.
+# It paints the masked pixels red.
+# It returns the copy, so the original does not change.
 def mask_overlay(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
     out = img.copy()
     out[mask > 0] = (255, 40, 40)
@@ -540,14 +621,21 @@ def mask_overlay(img: np.ndarray, mask: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------- files, settings, history
+# This function creates a safe base file name.
+# It removes folder paths and the file extension.
+# It replaces unsupported characters with underscores and limits the length.
+# If nothing useful remains, it returns `photo`.
 def safe_stem(name: str) -> str:
     stem = Path(str(name).replace("\\", "/").split("/")[-1]).stem
     stem = re.sub(r"[^A-Za-z0-9_-]+", "_", stem).strip("_")[:60]
     return stem or "photo"
 
 
+# This function creates different output names for many files.
+# It builds each safe name with the ending `_restored`.
+# If a name repeats, ignoring letter case, it adds a number.
+# It returns the names in the same order as the input.
 def unique_names(names: List[str], fmt: str) -> List[str]:
-    """Safe output file names, unique case-insensitively (Windows), keeping the input order."""
     ext = "png" if fmt.upper() == "PNG" else "jpg"
     used, out = set(), []
     for n in names:
@@ -560,6 +648,10 @@ def unique_names(names: List[str], fmt: str) -> List[str]:
     return out
 
 
+# This function puts several files into one ZIP archive.
+# It builds the archive in memory.
+# It adds each name and its byte data.
+# It stores them without compression, because images are already compressed.
 def make_zip(entries: List[Tuple[str, bytes]]) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:  # images are already compressed
@@ -578,12 +670,23 @@ SETTINGS_SCHEMA = {
 }
 
 
+# This function saves restoration settings as JSON text.
+# It converts the options object into a dictionary.
+# It adds the application name and format version.
+# It returns neatly formatted text that can be downloaded.
 def export_settings(opts: RestoreOptions) -> str:
     return json.dumps({"app": "photorevive", "version": 1, "settings": asdict(opts)}, indent=2)
 
 
+# This function safely loads a settings file.
+# It checks the file size, JSON format, application name and version.
+# It checks every setting name, type and allowed range.
+# It returns a new options object, or rejects the file with a clear error.
 def import_settings(data: bytes) -> RestoreOptions:
-    """Parse an exported settings file. Every key and value is checked; anything unexpected is rejected."""
+    # This small helper rejects an invalid settings file.
+    # It receives the reason as a message.
+    # It logs a warning with that reason.
+    # It raises `ImageValidationError` for the caller.
     def bad(msg):
         logger.warning("Settings import rejected: %s", msg)
         raise ImageValidationError(f"Settings file rejected: {msg}")
@@ -617,17 +720,27 @@ def import_settings(data: bytes) -> RestoreOptions:
     return RestoreOptions(**values)
 
 
+# This function adds a new entry to the history list.
+# It puts the new entry first.
+# It keeps older entries only up to the limit.
+# It returns a new list without changing the old one.
 def add_history(history: List[dict], entry: dict, limit: int = HISTORY_LIMIT) -> List[dict]:
-    """Newest first, at most `limit` entries."""
     return [entry] + history[: max(limit - 1, 0)]
 
 
+# This function creates a small preview image.
+# It shrinks the image so its longest side fits the given size.
+# It uses `fit_image` for resizing.
+# It returns a copy of the result.
 def thumbnail(img: np.ndarray, side: int = 160) -> np.ndarray:
     return fit_image(img, side)[0].copy()
 
 
+# This function suggests what to do after an error.
+# It changes the error message to lowercase.
+# It searches for known phrases such as out of memory or missing model files.
+# It returns matching advice, or general advice if nothing matches.
 def error_advice(message: str) -> str:
-    """A suggested next step for an error message shown to the user."""
     m = message.lower()
     for needle, advice in (
             ("out of memory", "Lower the working size, crop the photo, or close other programs using the GPU."),

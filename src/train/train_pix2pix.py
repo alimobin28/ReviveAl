@@ -1,7 +1,3 @@
-"""Train the Pix2Pix baseline on on-the-fly synthetic pairs.
-
-python -m src.train.train_pix2pix --epochs 20 --decay-epochs 10
-"""
 import argparse
 import logging
 import math
@@ -19,6 +15,10 @@ L1_WEIGHT = 100.0
 logger = logging.getLogger(__name__)
 
 
+# This function trains the Pix2Pix model.
+# It loads paired data and creates a new generator and discriminator.
+# In each step, it first trains the discriminator and then the generator with GAN and weighted L1 losses.
+# It saves samples and the generator checkpoint after each epoch.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--epochs", type=int, default=20)

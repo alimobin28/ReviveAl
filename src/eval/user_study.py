@@ -1,17 +1,3 @@
-"""User-study tooling: build blind, shuffled ranking material and tabulate the responses.
-
-Build:      python -m src.eval.user_study build --methods input pix2pix ours_full ... --n-photos 20 --participants 15
-Tabulate:   python -m src.eval.user_study tabulate
-
-build writes outputs/user_study/:
-  photo_<id>/<label>.png     the outputs of all methods under anonymous labels (label order shuffled per photo)
-  key.json                   PRIVATE label -> method map, do not show participants
-  responses_template.csv     one row per (participant, photo); participants fill `ranking` with the labels
-                             best to worst, e.g. "C,A,D,B" (one criterion: overall restoration quality)
-tabulate reads responses.csv (same columns) and prints top-k percentages per method (paper Table 2 format)
-and the mean rank. The proposal asks for 3 criteria (defect removal, detail, naturalness): use one
-responses file per criterion, `--responses <file>`.
-"""
 import argparse
 import csv
 import json
@@ -29,6 +15,10 @@ logger = logging.getLogger(__name__)
 OUT = ROOT / "outputs" / "user_study"
 
 
+# This function prepares material for a blind user study.
+# It selects real photos for which every method has a result.
+# It copies results under shuffled letter labels, after deleting any old study folder.
+# It saves a private answer key and an empty response sheet.
 def build(methods, n_photos, participants, seed):
     cfg = load_config()
     rng = random.Random(seed)
@@ -61,6 +51,10 @@ def build(methods, n_photos, participants, seed):
     logger.info("%d photos, %d methods, %d participants -> %s", len(photos), len(methods), participants, OUT)
 
 
+# This function turns user rankings into results.
+# It reads the private key and the response CSV file.
+# It skips empty rankings and stops with an error for invalid ones.
+# It returns top rank percentages, average rank and response count for each method.
 def tabulate(responses=None):
     try:
         key = json.loads((OUT / "key.json").read_text())
@@ -93,6 +87,10 @@ def tabulate(responses=None):
     return res
 
 
+# This is the command line program for the user study.
+# It accepts either the `build` or the `tabulate` command.
+# For `build`, it creates the study material using the chosen settings.
+# For `tabulate`, it logs the results ordered from the best average rank.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["build", "tabulate"])

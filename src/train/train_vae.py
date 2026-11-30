@@ -1,12 +1,3 @@
-"""Train VAE2 (clean y) or VAE1 (real r + synthetic x with latent adversarial alignment).
-
-python -m src.train.train_vae --which vae2 --epochs 20 --decay-epochs 10
-python -m src.train.train_vae --which vae1 --epochs 20 --decay-epochs 10
-python -m src.train.train_vae --which vae1 --no-latent-disc ...   # week-6 fallback
-
-VAE1 loss (eq. 2-4): per domain KL + alpha*l1 + image LSGAN, plus the latent adversarial
-term between Z_R and Z_X.
-"""
 import argparse
 import logging
 import math
@@ -25,14 +16,21 @@ from src.utils import ROOT, load_config, seed_everything
 logger = logging.getLogger(__name__)
 
 
+# This function repeats a data loader forever.
+# It goes through all batches of the loader.
+# When they finish, it starts the loader again.
+# This keeps real photo batches available during VAE1 training.
 def cycle(loader):
     while True:
         yield from loader
 
 
+# This function measures the gap between real and synthetic latents.
+# It encodes up to 100 samples from each dataset without gradients.
+# It makes short feature summaries and calculates their Wasserstein distance.
+# It sets the model back to training mode and returns the distance.
 @torch.no_grad()
 def latent_gap(vae, real_ds, paired_ds, dev, n=100):
-    """Wasserstein distance between Z_R and Z_X on held-out data (VAE1)."""
     vae.eval()
     zr = torch.cat([vae.encode(real_ds[i]["r"][None].to(dev))[0] for i in range(min(n, len(real_ds)))])
     zx = torch.cat([vae.encode(paired_ds[i]["x"][None].to(dev))[0] for i in range(min(n, len(paired_ds)))])
@@ -40,6 +38,10 @@ def latent_gap(vae, real_ds, paired_ds, dev, n=100):
     return gaussian_w2(latent_features(zr), latent_features(zx))
 
 
+# This function trains either VAE1 or VAE2.
+# VAE2 uses clean images, while VAE1 uses both synthetic and real photos.
+# It uses reconstruction, KL and GAN losses, and VAE1 can also use a latent discriminator.
+# It saves samples and a checkpoint after each epoch, and logs the latent gap for VAE1.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--which", choices=["vae1", "vae2"], required=True)

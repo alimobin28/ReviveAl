@@ -1,9 +1,3 @@
-"""Full metric suite.
-
-evaluate(pred_dir, gt_dir) -> {psnr, ssim, lpips, fid, n}   synthetic test (needs clean reference)
-brisque_dir(pred_dir)      -> mean BRISQUE (lower is better)  real photos, no reference
-No PSNR/SSIM on real photos: there is no ground truth.
-"""
 import logging
 from pathlib import Path
 
@@ -17,6 +11,10 @@ logger = logging.getLogger(__name__)
 _LPIPS = None
 
 
+# This helper loads the LPIPS model that judges visual difference.
+# It uses the AlexNet version of LPIPS on the requested device.
+# It loads the model only the first time and stores it in a global variable.
+# Later calls return the same stored model, which saves time.
 def _lpips_model(dev):
     global _LPIPS
     if _LPIPS is None:
@@ -26,10 +24,18 @@ def _lpips_model(dev):
     return _LPIPS
 
 
+# This helper prepares one image for the LPIPS model.
+# It turns the NumPy image into a PyTorch tensor.
+# It puts the channels first and adds a batch dimension.
+# It also changes pixel values from 0 to 255 into -1 to 1.
 def _t(img):  # HxWx3 uint8 -> [1,3,H,W] in [-1,1]
     return torch.from_numpy(img).permute(2, 0, 1).float()[None] / 127.5 - 1
 
 
+# This function measures the visual difference between two image folders.
+# It matches restored and clean PNG images by file name.
+# It calculates an LPIPS score for each pair.
+# It returns the average, where a lower score is better.
 @torch.no_grad()
 def lpips_dirs(pred_dir, gt_dir, dev="cuda") -> float:
     m, vals = _lpips_model(dev), []
@@ -38,9 +44,11 @@ def lpips_dirs(pred_dir, gt_dir, dev="cuda") -> float:
     return float(np.mean(vals))
 
 
+# This function measures the distance between two groups of image features.
+# Each group is described by its mean and covariance.
+# It calculates the Frechet distance and adds a tiny value if the math gives invalid numbers.
+# The project has its own version because the library version fails with newer SciPy.
 def _frechet(m1, s1, m2, s2, eps=1e-6):
-    """Frechet distance between Gaussians. Own implementation: pytorch-fid's calls scipy sqrtm(disp=...),
-    removed in current scipy."""
     from scipy import linalg
     diff = m1 - m2
     covmean = linalg.sqrtm(s1.dot(s2))
@@ -53,8 +61,11 @@ def _frechet(m1, s1, m2, s2, eps=1e-6):
     return float(diff.dot(diff) + np.trace(s1) + np.trace(s2) - 2 * np.trace(covmean))
 
 
+# This function calculates the FID score for two image folders.
+# It uses an Inception network to get features from both sets of images.
+# It then passes their statistics to `_frechet`.
+# A lower score is better, but the score is noisy with only about 100 images.
 def fid_dirs(pred_dir, gt_dir, dev="cuda") -> float:
-    """FID with the standard pytorch-fid Inception weights. Few images (100) make this noisy."""
     logger.info("Computing FID between %s and %s", Path(pred_dir).name, Path(gt_dir).name)
     from pytorch_fid.fid_score import compute_statistics_of_path
     from pytorch_fid.inception import InceptionV3
@@ -64,6 +75,10 @@ def fid_dirs(pred_dir, gt_dir, dev="cuda") -> float:
     return _frechet(m1, s1, m2, s2)
 
 
+# This function checks image quality without any clean reference image.
+# It reads every PNG in the folder and scales it to values between 0 and 1.
+# It calculates a BRISQUE score for each image using the `piq` library.
+# It returns the average score, where lower is reported as better.
 @torch.no_grad()
 def brisque_dir(pred_dir) -> float:
     logger.info("Computing BRISQUE for %s", pred_dir)
@@ -75,6 +90,10 @@ def brisque_dir(pred_dir) -> float:
     return float(np.mean(vals))
 
 
+# This is the main evaluation function for tests that have clean images.
+# It calculates PSNR and SSIM for each pair and averages them.
+# It also calls the LPIPS and FID functions.
+# It returns these four scores and the image count, without BRISQUE.
 def evaluate(pred_dir, gt_dir, dev="cuda") -> dict:
     ps, ss = [], []
     files = sorted(Path(pred_dir).glob("*.png"))

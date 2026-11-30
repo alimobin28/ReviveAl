@@ -1,7 +1,3 @@
-"""Run the scratch detector on a directory and write binary masks (0/255 PNG, one per image).
-
-python -m src.detect --in-dir datasets/real_standin/test --out-dir outputs/masks/real --name scratch_unet
-"""
 import argparse
 import logging
 from pathlib import Path
@@ -19,6 +15,10 @@ IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
 logger = logging.getLogger(__name__)
 
 
+# This function finds damaged pixels in one image.
+# It pads the image so both sides are multiples of 16.
+# The detector gives each pixel a damage probability, and the padding is then removed.
+# Pixels above the threshold, 0.3 by default, are marked as damaged in the mask.
 @torch.no_grad()
 def detect(img_rgb, net, dev="cuda", thr=0.3):
     h, w = img_rgb.shape[:2]
@@ -30,6 +30,10 @@ def detect(img_rgb, net, dev="cuda", thr=0.3):
     return mask
 
 
+# This is the command line program for scratch detection.
+# It loads the chosen detector checkpoint on the GPU.
+# It runs detection on every supported image in the input folder.
+# It saves each mask as a black and white PNG.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--in-dir", required=True)

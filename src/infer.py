@@ -1,11 +1,3 @@
-"""Restore images with the latent pipeline  r -> E_R,X -> T -> G_Y.
-
-python -m src.infer --in-dir datasets/div2k_test/x --out-dir outputs/ours_local/synthetic --t map_local
-python -m src.infer ... --t map_full --masks datasets/div2k_test/mask     # global branch, mask dir
-python -m src.infer ... --t map_full --detector scratch_unet              # detected masks (real photos)
-
-Input sizes must be divisible by 4. Images are restored at full size (no cropping).
-"""
 import argparse
 import logging
 from pathlib import Path
@@ -25,6 +17,10 @@ IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
 logger = logging.getLogger(__name__)
 
 
+# This function loads the three parts of the latent restoration system.
+# It loads two autoencoders and one mapping network from checkpoints.
+# It reads the saved settings to build the correct kind of mapping network.
+# It returns all three in evaluation mode, and logs an error if loading files fails.
 def load_pipeline(cfg, t_name, dev="cuda", vae1="vae1", vae2="vae2"):
     logger.info("Loading latent pipeline: encoder=%s decoder=%s mapping=%s device=%s", vae1, vae2, t_name, dev)
     e, g = VAE(cfg["latent_channels"]).to(dev), VAE(cfg["latent_channels"]).to(dev)
@@ -41,9 +37,12 @@ def load_pipeline(cfg, t_name, dev="cuda", vae1="vae1", vae2="vae2"):
     return e.eval(), t.eval(), g.eval()
 
 
+# This function restores one image with the latent system.
+# It encodes the image and takes the latent mean without random noise.
+# It shrinks the optional mask and gives both to the mapping network.
+# It decodes the new latent with the second autoencoder and returns the image.
 @torch.no_grad()
 def restore(img_rgb: np.ndarray, e, t, g, mask: np.ndarray = None, dev="cuda") -> np.ndarray:
-    """img_rgb HxWx3 uint8 (H, W divisible by 4); mask HxW in {0,1} or None -> restored uint8."""
     logger.debug("restore: image %dx%d mask=%s", img_rgb.shape[1], img_rgb.shape[0], mask is not None)
     x = to_tensor(img_rgb)[None].to(dev)
     m = None
@@ -52,12 +51,20 @@ def restore(img_rgb: np.ndarray, e, t, g, mask: np.ndarray = None, dev="cuda") -
     return to_image(g.decode(t(e.encode(x)[0], m)))
 
 
+# This function makes image sides divisible by a chosen number.
+# It adds mirrored pixels only at the bottom and right edges.
+# If the size is already correct, it returns the image unchanged.
+# It also returns the original size so the result can be cropped later.
 def pad_to_multiple(img, k=4):
     h, w = img.shape[:2]
     ph, pw = (-h) % k, (-w) % k
     return (np.pad(img, ((0, ph), (0, pw), (0, 0)), mode="reflect") if ph or pw else img), (h, w)
 
 
+# This is the command line program for latent restoration.
+# It loads the selected checkpoints and creates the output folder.
+# It pads each input image and uses its mask if a mask folder is given.
+# It restores the image, crops it to the original size and saves it as a PNG.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--in-dir", required=True)

@@ -1,13 +1,3 @@
-"""Train the latent mapping network T on synthetic pairs with both VAEs frozen (paper eq. 5-6).
-
-L_T = lambda1 * l1(T(z_x), z_y) + LSGAN(G_Y(T(z_x))) + lambda2 * FM,
-FM  = feature matching between G_Y(T(z_x)) and G_Y(z_y) on the discriminator and on VGG19.
-
-python -m src.train.train_mapping --epochs 20 --decay-epochs 10                  # variant B (local only)
-python -m src.train.train_mapping --use-global --name map_full                   # variant C
-python -m src.train.train_mapping --use-global --fusion sum --name map_nofuse    # variant D
-The training mask is the ground-truth defect mask from the degradation pipeline.
-"""
 import argparse
 import logging
 import math
@@ -29,9 +19,12 @@ logger = logging.getLogger(__name__)
 
 
 class VGGFeatures(nn.Module):
-    """Frozen VGG19 relu1_1..relu5_1 activations for [-1,1] images."""
     LAYERS = (2, 7, 12, 21, 30)
 
+    # This method prepares a frozen VGG19 feature extractor.
+    # It loads the ImageNet pretrained weights from torchvision.
+    # It keeps only the layers up to the last needed one and turns off gradients for the weights.
+    # It stores the ImageNet mean and standard deviation for input scaling.
     def __init__(self):
         super().__init__()
         vgg = torchvision.models.vgg19(weights=torchvision.models.VGG19_Weights.IMAGENET1K_V1).features.eval()
@@ -41,6 +34,10 @@ class VGGFeatures(nn.Module):
         self.register_buffer("mean", torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
         self.register_buffer("std", torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
 
+    # This method gets image features from VGG19.
+    # It converts the input from the -1 to 1 range and applies ImageNet normalization.
+    # It sends the image through the layers one by one.
+    # It collects and returns the outputs at five chosen layer positions.
     def forward(self, x):
         x = ((x + 1) / 2 - self.mean) / self.std
         feats = []
@@ -51,18 +48,28 @@ class VGGFeatures(nn.Module):
         return feats
 
 
+# This function shrinks a pixel mask to the latent size.
+# It uses max pooling with a size of four.
+# A latent cell is damaged if any pixel in its area is damaged.
+# It returns the smaller mask for the mapping network.
 def latent_mask(mask):
-    """Pixel mask [B,1,256,256] -> latent-size mask [B,1,64,64]; a latent cell is defective if any pixel is."""
     return F.max_pool2d(mask, 4)
 
 
+# This function compares features of generated and reference images.
+# It finds the average L1 difference across discriminator layers.
+# It does the same for VGG layers.
+# It adds the two results and sends no gradients through the reference features.
 def feature_matching(d_fake, d_ref, v_fake, v_ref):
-    """Eq. 6: mean-l1 per layer over discriminator features and VGG features."""
     fm_d = sum(F.l1_loss(a, b.detach()) for a, b in zip(d_fake, d_ref)) / len(d_fake)
     fm_v = sum(F.l1_loss(a, b.detach()) for a, b in zip(v_fake, v_ref)) / len(v_fake)
     return fm_d + fm_v
 
 
+# This function loads the two trained autoencoders.
+# It reads their weights from the named checkpoints.
+# It puts them in evaluation mode.
+# It turns off their gradients and returns both models.
 def load_frozen_vaes(cfg, dev, vae1_name="vae1", vae2_name="vae2"):
     vaes = []
     for n in (vae1_name, vae2_name):
@@ -73,6 +80,10 @@ def load_frozen_vaes(cfg, dev, vae1_name="vae1", vae2_name="vae2"):
     return vaes
 
 
+# This function trains the mapping network.
+# It loads data, frozen autoencoders, a new discriminator and VGG19.
+# In each step, it updates the discriminator and then the mapping network using latent, GAN and feature matching losses.
+# It saves sample images and a checkpoint after each epoch.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--epochs", type=int, default=20)

@@ -1,12 +1,3 @@
-"""Latent mapping network T: Z_X -> Z_Y (CONTRACT.md: T(z, mask=None) -> z_y).
-
-Local branch: residual blocks over the latent map (unstructured defects).
-Global branch (use_global=True): partial nonlocal block + residual blocks (structured defects).
-Fusion with the latent-size defect mask m (eq. 10):
-    F_fuse = (1 - m) * rho_local(F) + m * rho_global(O)
-With mask=None only the local branch is used. fusion="sum" is ablation variant D
-(branches averaged, no mask guidance).
-"""
 import logging
 
 import torch
@@ -19,6 +10,10 @@ logger = logging.getLogger(__name__)
 
 
 class MappingNetwork(nn.Module):
+    # This method builds the network that maps damaged latents to clean ones.
+    # It creates an input convolution, local residual blocks and an output convolution.
+    # If the global option is on, it also adds a partial nonlocal block and more residual blocks.
+    # It checks that the fusion method is either `mask` or `sum`.
     def __init__(self, latent_ch=64, ch=128, n_res=3, use_global=False, fusion="mask"):
         super().__init__()
         assert fusion in ("mask", "sum")
@@ -31,6 +26,10 @@ class MappingNetwork(nn.Module):
             self.glob = nn.Sequential(*[ResBlock(ch) for _ in range(n_res)])
         self.out = nn.Conv2d(ch, latent_ch, 3, 1, 1)
 
+    # This method turns a damaged latent into a predicted clean latent.
+    # It always runs the local branch, and runs the global branch only when enabled and a mask is given.
+    # It combines the two branches using the mask or a simple average.
+    # It adds the result to the input, so the network learns only the needed change.
     def forward(self, z, mask=None):
         f = self.inp(z)
         loc = self.local(f)

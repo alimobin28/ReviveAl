@@ -1,14 +1,3 @@
-"""Synthetic old-photo degradation (paper section 4.1).
-
-The repo ships no scratch or paper texture files, so both textures are generated
-procedurally. The defect types follow the paper: scratch textures blended with
-addition / lighten-only / screen at random opacity, feathered holes that reveal
-paper texture, film grain and blur.
-
-degrade(y, rng) -> (x, mask): y, x are HxWx3 uint8 RGB, mask is HxW uint8 in {0,1}
-(1 = scratch or hole pixel). All randomness comes from the given numpy Generator,
-so the same seed gives the same output.
-"""
 import logging
 from typing import Iterable, Optional, Tuple
 
@@ -21,6 +10,10 @@ ALL_MODES = ("scratch", "hole", "grain", "blur")
 DEFAULT_PROB = {"scratch": 0.9, "hole": 0.5, "grain": 0.9, "blur": 0.7}
 
 
+# This function bends an image slightly.
+# It makes random horizontal and vertical shifts and smooths them with blur.
+# It then moves the pixels according to these shifts using OpenCV remapping.
+# This makes scratch lines look more natural.
 def _elastic(img: np.ndarray, rng: np.random.Generator, alpha=6.0, sigma=8.0) -> np.ndarray:
     h, w = img.shape[:2]
     dx = cv2.GaussianBlur(rng.uniform(-1, 1, (h, w)).astype(np.float32), (0, 0), sigma) * alpha * 4
@@ -29,8 +22,11 @@ def _elastic(img: np.ndarray, rng: np.random.Generator, alpha=6.0, sigma=8.0) ->
     return cv2.remap(img, gx + dx, gy + dy, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
 
+# This function creates a layer of fake scratches.
+# It draws between 3 and 25 uneven lines on a black canvas.
+# It also adds up to 29 small dust spots.
+# It softens and bends the layer, then returns values between 0 and 1.
 def scratch_texture(h: int, w: int, rng: np.random.Generator) -> np.ndarray:
-    """Procedural scratch layer, float32 HxW in [0,1] (1 = bright scratch)."""
     canvas = np.zeros((h, w), np.uint8)
     size = max(h, w)
     for _ in range(int(rng.integers(3, 26))):
@@ -53,8 +49,11 @@ def scratch_texture(h: int, w: int, rng: np.random.Generator) -> np.ndarray:
     return np.clip(_elastic(tex, rng), 0, 1)
 
 
+# This function creates a fake old paper image.
+# It starts with a random light and warm base color.
+# It adds noise at three sizes to make the surface uneven.
+# It also draws short thin lines that look like paper fibers.
 def paper_texture(h: int, w: int, rng: np.random.Generator) -> np.ndarray:
-    """Procedural aged-paper texture, uint8 HxWx3 RGB."""
     base = np.array([rng.uniform(190, 235), rng.uniform(180, 225), rng.uniform(150, 200)], np.float32)
     n = np.zeros((h, w), np.float32)
     for scale, wt in ((4, 0.5), (16, 0.3), (64, 0.2)):
@@ -71,6 +70,10 @@ def paper_texture(h: int, w: int, rng: np.random.Generator) -> np.ndarray:
     return np.clip(paper, 0, 255).astype(np.uint8)
 
 
+# This function places the scratch layer on an image.
+# It picks a random strength for the scratches.
+# It mixes them using the add, lighten or screen style.
+# It returns the damaged image and a mask of the clearly visible scratch pixels.
 def _blend_scratch(img: np.ndarray, tex: np.ndarray, rng: np.random.Generator) -> Tuple[np.ndarray, np.ndarray]:
     opacity = rng.uniform(0.4, 1.0)
     a = (tex * opacity)[..., None]  # HxWx1 in [0,1]
@@ -88,8 +91,11 @@ def _blend_scratch(img: np.ndarray, tex: np.ndarray, rng: np.random.Generator) -
     return (out * 255).round().astype(np.uint8), mask
 
 
+# This function decides where holes appear in an image.
+# It creates between one and four irregular shapes.
+# It blurs their edges so they look soft.
+# It returns a map where higher values mean the image is hidden more.
 def _hole_alpha(h: int, w: int, rng: np.random.Generator) -> np.ndarray:
-    """Union of 1-4 random-shaped blobs with feathered edges, float32 in [0,1]."""
     alpha = np.zeros((h, w), np.float32)
     size = min(h, w)
     for _ in range(int(rng.integers(1, 5))):
@@ -105,10 +111,12 @@ def _hole_alpha(h: int, w: int, rng: np.random.Generator) -> np.ndarray:
     return alpha
 
 
+# This is the main function that damages a clean image.
+# It picks scratches, holes, grain and blur randomly, or uses the types you give.
+# It applies them in that order using the functions above where needed.
+# It returns the damaged image and a mask that marks only scratches and holes.
 def degrade(y: np.ndarray, rng: np.random.Generator,
             modes: Optional[Iterable[str]] = None) -> Tuple[np.ndarray, np.ndarray]:
-    """Degrade a clean image. modes=None picks each defect with DEFAULT_PROB, otherwise
-    exactly the listed defects (subset of ALL_MODES) are applied."""
     h, w = y.shape[:2]
     if modes is None:
         modes = {m for m in ALL_MODES if rng.random() < DEFAULT_PROB[m]}

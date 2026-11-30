@@ -1,29 +1,3 @@
-"""Central logging configuration. Entry points (scripts, training scripts, the Streamlit app) call
-``setup_logging(component)`` once; every other module only does ``logger = logging.getLogger(__name__)``.
-
-What it sets up
-  logs/<component>.log          all records at the configured level, size-rotated
-  logs/<component>.errors.log   WARNING and above only, size-rotated
-  console (stdout)              same format, optional
-  third-party loggers (PIL, matplotlib, ...) are held at WARNING; Python warnings are routed into the log;
-  uncaught exceptions are logged at CRITICAL with their traceback and then handed to the original hook.
-
-Settings, highest priority first: arguments, environment variables, the ``logging:`` section of
-configs/base.yaml, defaults.
-  PHOTOREVIVE_LOG_LEVEL          file level (DEBUG, INFO, WARNING, ERROR, CRITICAL)    default INFO
-  PHOTOREVIVE_LOG_CONSOLE_LEVEL  console level                                           default = file level
-  PHOTOREVIVE_LOG_DIR            log folder (relative paths are inside the repo)         default logs
-  PHOTOREVIVE_LOG_MAX_MB         rotate when a file reaches this size                    default 5
-  PHOTOREVIVE_LOG_BACKUPS        rotated files to keep                                   default 5
-  PHOTOREVIVE_LOG_CONSOLE        1 or 0                                                  default 1
-
-Privacy: every formatted line (including tracebacks) is scrubbed before it is written: values of password /
-token / api key / secret / authorization style keys, credentials inside URLs, e-mail addresses and the user's
-home directory are replaced. Do not log uploaded file names or image content; log sizes and formats instead.
-
-One process per log file: several processes writing the same rotating file break rotation on Windows, so
-entry points that can run side by side pass a distinguishing component name (for example ``train_vae1``).
-"""
 import contextlib
 import logging
 import logging.handlers
@@ -55,8 +29,11 @@ _REDACTIONS = [
 ]
 
 
+# This function hides private data in log text.
+# It searches for passwords, tokens, web login details and email addresses.
+# It replaces them with safe placeholder text.
+# It also replaces the user's home folder path with a short symbol.
 def redact(text: str) -> str:
-    """Mask secrets, e-mail addresses and the home directory in a log line."""
     for pat, repl in _REDACTIONS:
         text = pat.sub(repl, text)
     home = str(Path.home())
@@ -66,14 +43,20 @@ def redact(text: str) -> str:
 
 
 class RedactingFormatter(logging.Formatter):
-    """Formats like logging.Formatter, then scrubs the whole result (message and traceback)."""
-
+    # This method formats each log record safely.
+    # If the logger name is `__main__`, it replaces it with the real module name.
+    # It uses the normal Python formatter to create the full message.
+    # It then passes the message through `redact` before returning it.
     def format(self, record: logging.LogRecord) -> str:
         if record.name == "__main__":  # show the real module for `python -m pkg.mod` and `python script.py` runs
             record.name = _main_module_name()
         return redact(super().format(record))
 
 
+# This helper finds the real name of the running program.
+# It first checks the module information of the main program.
+# If that is missing, it uses the script file name.
+# It adds the `scripts.` prefix when that file is in the scripts folder.
 def _main_module_name() -> str:
     main = sys.modules.get("__main__")
     spec = getattr(main, "__spec__", None)
@@ -86,6 +69,10 @@ def _main_module_name() -> str:
 _config_problem: Optional[str] = None
 
 
+# This helper reads the logging settings from the config file.
+# It opens `base.yaml` and returns only its logging section.
+# If reading fails, it returns an empty dictionary instead of stopping.
+# It remembers the problem so it can be reported later.
 def _read_yaml_section() -> dict:
     global _config_problem
     try:
@@ -98,6 +85,10 @@ def _read_yaml_section() -> dict:
         return {}
 
 
+# This helper converts a log level into its number.
+# It accepts a number or a text name such as INFO.
+# It ignores extra spaces and letter case in text names.
+# If the value is not valid, it returns the default level.
 def _level(value, default="INFO") -> int:
     if isinstance(value, int):
         return value
@@ -105,8 +96,11 @@ def _level(value, default="INFO") -> int:
     return lvl if isinstance(lvl, int) else logging.getLevelName(default)
 
 
+# This function decides the final logging settings.
+# It starts with defaults and then applies the YAML file.
+# Environment variables override those, and function arguments have the highest priority.
+# It also converts values such as levels, file size and folder path into usable forms.
 def resolve_settings(level=None, log_dir=None, console=None) -> dict:
-    """Merge defaults, configs/base.yaml, environment variables and arguments."""
     s = dict(DEFAULTS)
     s.update(_read_yaml_section())
     env = os.environ
@@ -131,18 +125,28 @@ def resolve_settings(level=None, log_dir=None, console=None) -> dict:
     return s
 
 
+# This helper makes a safe log file name.
+# It replaces unsupported characters with underscores.
+# It removes dots and underscores from the start and end.
+# If nothing remains, it uses the name `app`.
 def _safe_name(component: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", component).strip("._") or "app"
 
 
+# This small helper marks a log handler as created by this project.
+# It adds a special attribute to the handler.
+# Later, setup can find and replace only these handlers.
+# It returns the same handler so it can be used directly.
 def _tag(handler: logging.Handler) -> logging.Handler:
     setattr(handler, _MARK, True)
     return handler
 
 
+# This function sets up logging for a program.
+# It creates rotating files for general logs and for warnings and errors.
+# It can also add console output, and it keeps working if log files cannot be created.
+# It replaces its old handlers, quietens other libraries and installs the error hook.
 def setup_logging(component: str = "app", level=None, log_dir=None, console=None) -> logging.Logger:
-    """Configure logging for this process. Safe to call again (Streamlit reruns, tests): it replaces the
-    handlers it installed earlier instead of adding duplicates. Returns the root logger."""
     s = resolve_settings(level, log_dir, console)
     name = _safe_name(component)
     fmt = RedactingFormatter(LOG_FORMAT, DATE_FORMAT)
@@ -187,12 +191,19 @@ _original_excepthook = sys.excepthook
 _hook_installed = False
 
 
+# This function sets up logging for unexpected crashes.
+# It checks whether the custom hook is already installed.
+# If not, it replaces Python's exception hook with a new one.
+# This ensures it is installed only once.
 def _install_excepthook() -> None:
-    """Log uncaught exceptions at CRITICAL, then run the previous hook so behaviour and exit code are unchanged."""
     global _hook_installed
     if _hook_installed:
         return
 
+    # This function runs when an error is not caught.
+    # For a keyboard interrupt, it writes a warning.
+    # For other errors, it writes a critical log with the full error trace.
+    # It then calls the original Python hook, so normal behavior continues.
     def hook(exc_type, exc, tb):
         if not issubclass(exc_type, KeyboardInterrupt):
             logging.getLogger("uncaught").critical("Uncaught exception", exc_info=(exc_type, exc, tb))
@@ -204,8 +215,11 @@ def _install_excepthook() -> None:
     _hook_installed = True
 
 
+# This function writes one log line when a program starts.
+# It records the Python version and component name.
+# It tries to add the PyTorch version and the device being used.
+# It also adds any extra settings passed by the caller.
 def log_startup(logger: logging.Logger, component: str, **context) -> None:
-    """One INFO record describing the run: component, interpreter, torch and device, plus caller context."""
     parts = [f"python={sys.version.split()[0]}"]
     try:
         import torch
@@ -217,9 +231,12 @@ def log_startup(logger: logging.Logger, component: str, **context) -> None:
     logger.info("Starting %s | %s", component, " ".join(parts), stacklevel=2)
 
 
+# This context manager measures how long a block of work takes.
+# It logs a debug message when the work starts.
+# When the work succeeds, it logs the time taken.
+# If it fails, it logs the error and time, then raises the same error again.
 @contextlib.contextmanager
 def log_duration(logger: logging.Logger, what: str, level: int = logging.INFO) -> Iterator[None]:
-    """Log start (DEBUG) and finish with elapsed seconds; failures are logged at ERROR and re-raised unchanged."""
     t0 = time.time()
     logger.debug("%s: started", what)
     try:

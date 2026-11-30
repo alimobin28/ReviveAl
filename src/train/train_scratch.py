@@ -1,11 +1,3 @@
-"""Train the scratch/defect detector (U-Net, focal loss).
-
-Stage 1 (synthetic):   python -m src.train.train_scratch --epochs 10
-Stage 2 (fine-tune on annotated real photos; needs real images + masks, see README step 8):
-    python -m src.train.train_scratch --finetune scratch_unet --epochs 20 --name scratch_unet_ft
-Real annotation layout: <paths.real>/scratch_finetune/{images,masks}/<stem>.(jpg|png) and the same under
-scratch_eval/. Masks are 0/255 PNG named <stem>.png.
-"""
 import argparse
 import logging
 import math
@@ -28,8 +20,10 @@ logger = logging.getLogger(__name__)
 
 
 class AnnotatedRealDataset(Dataset):
-    """Real photos with hand-annotated defect masks."""
-
+    # This method prepares real photos that have hand drawn damage masks.
+    # It looks for JPG and PNG images in the chosen `images` folder.
+    # If none are found, it raises an error.
+    # It also stores the mask folder, crop size and training flag.
     def __init__(self, subdir, cfg, train=True, size=256):
         d = ROOT / cfg["paths"].get("real", "datasets/real") / subdir
         self.files = sorted(p for p in (d / "images").glob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png"}) \
@@ -40,9 +34,17 @@ class AnnotatedRealDataset(Dataset):
         logger.info("AnnotatedRealDataset %s images=%d", subdir, len(self.files))
         self.mask_dir, self.train, self.size = d / "masks", train, size
 
+    # This method gives the number of annotated photos.
+    # It counts the stored image paths.
+    # The data loader uses this number.
+    # It does not load any files.
     def __len__(self):
         return len(self.files)
 
+    # This method loads one photo and its mask.
+    # It joins them before cropping, so both are cut at the same place.
+    # It uses a random crop in training and a center crop otherwise.
+    # It returns the photo and mask as tensors.
     def __getitem__(self, i):
         img = _read_rgb(self.files[i])
         m = (cv2.imread(str(self.mask_dir / f"{self.files[i].stem}.png"), cv2.IMREAD_GRAYSCALE) > 127).astype(np.uint8)
@@ -52,6 +54,10 @@ class AnnotatedRealDataset(Dataset):
         return {"x": to_tensor(c[..., :3].copy()), "mask": torch.from_numpy((c[..., 3] > 127).astype(np.float32))[None]}
 
 
+# This function tests the scratch detector during training.
+# It runs the model on dataset images without gradients.
+# It marks pixels with a probability above 0.5 as damaged.
+# It restores training mode and returns precision, recall, F1 and IoU.
 @torch.no_grad()
 def evaluate(net, ds, dev, n=None):
     net.eval()
@@ -64,6 +70,10 @@ def evaluate(net, ds, dev, n=None):
     return seg_metrics(np.concatenate(p), np.concatenate(g))
 
 
+# This function trains or fine tunes the scratch detector.
+# It uses synthetic data, or annotated real photos when the finetune option is given.
+# It trains with focal loss and lowers the learning rate on a schedule.
+# After each epoch, it checks the results and saves a checkpoint.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--epochs", type=int, default=10)

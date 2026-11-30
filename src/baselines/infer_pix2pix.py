@@ -1,8 +1,3 @@
-"""Restore a directory with the trained Pix2Pix baseline (images padded to a multiple of 256 is NOT needed:
-input must be 256x256, larger images are processed in 256x256 tiles).
-
-python -m src.baselines.infer_pix2pix --in-dir datasets/div2k_test/x --out-dir outputs/pix2pix/synthetic
-"""
 import argparse
 import logging
 from pathlib import Path
@@ -20,9 +15,12 @@ IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
 logger = logging.getLogger(__name__)
 
 
+# This function restores one image with the trained Pix2Pix generator.
+# It pads the image by mirroring its edges so both sides become multiples of 256.
+# It sends each 256 by 256 tile through the model without calculating gradients.
+# It joins the output tiles, which are not blended, and crops the result to the original size.
 @torch.no_grad()
 def restore(img, G, dev="cuda", tile=256):
-    """Tile with reflect padding so any size works (the 8-level U-Net needs multiples of 256)."""
     h, w = img.shape[:2]
     logger.debug("pix2pix restore: image %dx%d tile=%d", w, h, tile)
     ph, pw = (-h) % tile, (-w) % tile
@@ -34,6 +32,10 @@ def restore(img, G, dev="cuda", tile=256):
     return out[:h, :w]
 
 
+# This is the command line program for Pix2Pix restoration.
+# It reads the input folder, output folder and checkpoint name.
+# It loads the generator on the GPU, and logs an error and stops if loading fails.
+# It restores every supported image in the folder and saves each result as a PNG.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--in-dir", required=True)
